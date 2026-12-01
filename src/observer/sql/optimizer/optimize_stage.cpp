@@ -30,6 +30,24 @@ See the Mulan PSL v2 for more details. */
 using namespace std;
 using namespace common;
 
+namespace {
+
+bool supports_cascade(LogicalOperator &oper)
+{
+  if (oper.type() == LogicalOperatorType::GROUP_BY || oper.type() == LogicalOperatorType::ORDER_BY) {
+    // These operators have no implementation rule in the Cascade planner.
+    return false;
+  }
+  for (const auto &child : oper.children()) {
+    if (!supports_cascade(*child)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 RC OptimizeStage::handle_request(SQLStageEvent *sql_event)
 {
   unique_ptr<LogicalOperator> logical_operator;
@@ -56,7 +74,9 @@ RC OptimizeStage::handle_request(SQLStageEvent *sql_event)
   Optimizer optimizer;
   // TODO: error handle
   unique_ptr<PhysicalOperator> physical_operator;
-  if (sql_event->session_event()->session()->use_cascade()) {
+  Session *session = sql_event->session_event()->session();
+  if (session->use_cascade() && supports_cascade(*logical_operator)) {
+    session->set_used_chunk_mode(false);
     physical_operator = optimizer.optimize(logical_operator.get());
     if (!physical_operator) {
       rc = RC::INTERNAL;
@@ -67,7 +87,7 @@ RC OptimizeStage::handle_request(SQLStageEvent *sql_event)
 
     LOG_INFO("cascade physical plan:\n%s", phys_plan_str.c_str());
   } else {
-    rc = generate_physical_plan(logical_operator, physical_operator, sql_event->session_event()->session());
+    rc = generate_physical_plan(logical_operator, physical_operator, session);
     if (rc != RC::SUCCESS) {
       LOG_WARN("failed to generate physical plan. rc=%s", strrc(rc));
       return rc;

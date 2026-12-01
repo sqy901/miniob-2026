@@ -22,6 +22,7 @@ See the Mulan PSL v2 for more details. */
 #include "sql/operator/insert_logical_operator.h"
 #include "sql/operator/join_logical_operator.h"
 #include "sql/operator/logical_operator.h"
+#include "sql/operator/order_by_logical_operator.h"
 #include "sql/operator/predicate_logical_operator.h"
 #include "sql/operator/project_logical_operator.h"
 #include "sql/operator/table_get_logical_operator.h"
@@ -136,6 +137,14 @@ RC LogicalPlanGenerator::create_plan(SelectStmt *select_stmt, unique_ptr<Logical
     }
 
     last_oper = &group_by_oper;
+  }
+
+  // Sort before projection so a key may refer to a column absent from SELECT.
+  unique_ptr<LogicalOperator> order_oper;
+  if (!select_stmt->order_by().empty()) {
+    order_oper = make_unique<OrderByLogicalOperator>(std::move(select_stmt->order_by()));
+    order_oper->add_child(std::move(*last_oper));
+    last_oper = &order_oper;
   }
 
   unique_ptr<LogicalOperator> project_oper = make_unique<ProjectLogicalOperator>(std::move(select_stmt->query_expressions()));
@@ -309,6 +318,13 @@ RC LogicalPlanGenerator::create_group_by_plan(SelectStmt *select_stmt, unique_pt
 
   for (unique_ptr<Expression> &expression : query_expressions) {
     RC rc = bind_group_output(expression);
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+  }
+
+  for (OrderByItem &item : select_stmt->order_by()) {
+    RC rc = bind_group_output(item.expression);
     if (OB_FAIL(rc)) {
       return rc;
     }

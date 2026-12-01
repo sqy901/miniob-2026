@@ -68,6 +68,8 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         CREATE
         DROP
         GROUP
+        ORDER
+        ASC
         TABLE
         TABLES
         INDEX
@@ -139,7 +141,8 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
   vector<string> *                           relation_list;
   vector<string> *                           key_list;
   char *                                     cstring;
-  bool                                       nullable;
+  vector<OrderByItem> *                      order_items;
+  bool                                       flag;
   int                                        number;
   float                                      floats;
 }
@@ -155,6 +158,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 // %destructor { delete $$; } <rel_attr_list>
 %destructor { delete $$; } <relation_list>
 %destructor { delete $$; } <key_list>
+%destructor { delete $$; } <order_items>
 
 %token <number> NUMBER
 %token <floats> FLOAT
@@ -169,7 +173,8 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <number>              number
 %type <cstring>             relation
 %type <comp>                comp_op null_test
-%type <nullable>            nullability
+%type <flag>                nullability order_direction
+%type <order_items>         order_by order_list
 %type <rel_attr>            rel_attr
 %type <attr_infos>          attr_def_list
 %type <attr_info>           attr_def
@@ -501,7 +506,7 @@ update_stmt:      /*  update 语句的语法解析树*/
     }
     ;
 select_stmt:        /*  select 语句的语法解析树*/
-    SELECT expression_list FROM rel_list where group_by
+    SELECT expression_list FROM rel_list where group_by order_by
     {
       $$ = new ParsedSqlNode(SCF_SELECT);
       if ($2 != nullptr) {
@@ -522,6 +527,10 @@ select_stmt:        /*  select 语句的语法解析树*/
       if ($6 != nullptr) {
         $$->selection.group_by.swap(*$6);
         delete $6;
+      }
+      if ($7 != nullptr) {
+        $$->selection.order_by.swap(*$7);
+        delete $7;
       }
     }
     ;
@@ -811,6 +820,30 @@ set_variable_stmt:
 opt_semicolon: /*empty*/
     | SEMICOLON
     ;
+order_by:
+    /* empty */ { $$ = nullptr; }
+    | ORDER BY order_list { $$ = $3; }
+    ;
+
+order_list:
+    expression order_direction
+    {
+      $$ = new vector<OrderByItem>;
+      $$->push_back({unique_ptr<Expression>($1), $2});
+    }
+    | order_list COMMA expression order_direction
+    {
+      $$ = $1;
+      $$->push_back({unique_ptr<Expression>($3), $4});
+    }
+    ;
+
+order_direction:
+    /* empty */ { $$ = true; }
+    | ASC { $$ = true; }
+    | DESC { $$ = false; }
+    ;
+
 %%
 //_____________________________________________________________________
 extern void scan_string(const char *str, yyscan_t scanner);

@@ -101,6 +101,24 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
     }
   }
 
+  vector<OrderByItem> order_by;
+  for (OrderByItem &item : select_sql.order_by) {
+    if (item.expression->type() == ExprType::STAR ||
+        (item.expression->type() == ExprType::VALUE && is_numerical_type(item.expression->value_type()))) {
+      return RC::INVALID_ARGUMENT;
+    }
+
+    vector<unique_ptr<Expression>> bound_key;
+    RC rc = expression_binder.bind_expression(item.expression, bound_key);
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+    if (bound_key.size() != 1) {
+      return RC::INVALID_ARGUMENT;
+    }
+    order_by.push_back({std::move(bound_key.front()), item.ascending});
+  }
+
   Table *default_table = nullptr;
   if (tables.size() == 1) {
     default_table = tables[0];
@@ -126,6 +144,7 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
   select_stmt->query_expressions_.swap(bound_expressions);
   select_stmt->filter_stmt_ = filter_stmt;
   select_stmt->group_by_.swap(group_by_expressions);
+  select_stmt->order_by_ = std::move(order_by);
   stmt                      = select_stmt;
   return RC::SUCCESS;
 }
