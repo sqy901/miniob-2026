@@ -89,6 +89,10 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         STRING_T
         FLOAT_T
         VECTOR_T
+        NULL_T
+        NULLABLE
+        NOT
+        IS
         HELP
         EXIT
         DOT //QUOTE
@@ -135,6 +139,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
   vector<string> *                           relation_list;
   vector<string> *                           key_list;
   char *                                     cstring;
+  bool                                       nullable;
   int                                        number;
   float                                      floats;
 }
@@ -163,7 +168,8 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <value>               value
 %type <number>              number
 %type <cstring>             relation
-%type <comp>                comp_op
+%type <comp>                comp_op null_test
+%type <nullable>            nullability
 %type <rel_attr>            rel_attr
 %type <attr_infos>          attr_def_list
 %type <attr_info>           attr_def
@@ -358,20 +364,28 @@ attr_def_list:
     ;
     
 attr_def:
-    ID type LBRACE number RBRACE 
+    ID type LBRACE number RBRACE nullability
     {
       $$ = new AttrInfoSqlNode;
       $$->type = (AttrType)$2;
       $$->name = $1;
       $$->length = $4;
+      $$->nullable = $6;
     }
-    | ID type
+    | ID type nullability
     {
       $$ = new AttrInfoSqlNode;
       $$->type = (AttrType)$2;
       $$->name = $1;
       $$->length = 4;
+      $$->nullable = $3;
     }
+    ;
+nullability:
+    /* empty */ { $$ = false; }
+    | NOT NULL_T { $$ = false; }
+    | NULL_T { $$ = true; }
+    | NULLABLE { $$ = true; }
     ;
 number:
     NUMBER {$$ = $1;}
@@ -440,6 +454,10 @@ value:
     |FLOAT {
       $$ = new Value((float)$1);
       @$ = @1;
+    }
+    | NULL_T {
+      $$ = new Value;
+      $$->set_null();
     }
     |SSS {
       char *tmp = common::substr($1,1,strlen($1)-2);
@@ -672,6 +690,23 @@ condition:
       delete $1;
       delete $3;
     }
+    | rel_attr null_test
+    {
+      $$ = new ConditionSqlNode{};
+      $$->left_is_attr = true;
+      $$->left_attr = *$1;
+      $$->right_value.set_null();
+      $$->comp = $2;
+      delete $1;
+    }
+    | value null_test
+    {
+      $$ = new ConditionSqlNode{};
+      $$->left_value = *$1;
+      $$->right_value.set_null();
+      $$->comp = $2;
+      delete $1;
+    }
     | value comp_op rel_attr
     {
       $$ = new ConditionSqlNode;
@@ -684,6 +719,11 @@ condition:
       delete $1;
       delete $3;
     }
+    ;
+
+null_test:
+    IS NULL_T { $$ = IS_NULL; }
+    | IS NOT NULL_T { $$ = IS_NOT_NULL; }
     ;
 
 comp_op:

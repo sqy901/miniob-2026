@@ -80,7 +80,7 @@ CastExpr::~CastExpr() {}
 RC CastExpr::cast(const Value &value, Value &cast_value) const
 {
   RC rc = RC::SUCCESS;
-  if (this->value_type() == value.attr_type()) {
+  if (value.is_null() || this->value_type() == value.attr_type()) {
     cast_value = value;
     return rc;
   }
@@ -141,9 +141,18 @@ ComparisonExpr::~ComparisonExpr() {}
 
 RC ComparisonExpr::compare_value(const Value &left, const Value &right, bool &result) const
 {
-  RC  rc         = RC::SUCCESS;
-  int cmp_result = left.compare(right);
-  result         = false;
+  if (comp_ == IS_NULL || comp_ == IS_NOT_NULL) {
+    result = comp_ == IS_NULL ? left.is_null() : !left.is_null();
+    return RC::SUCCESS;
+  }
+  // SQL comparison with NULL never qualifies a row in WHERE or INNER JOIN ON.
+  if (left.is_null() || right.is_null()) {
+    result = false;
+    return RC::SUCCESS;
+  }
+  RC        rc         = RC::SUCCESS;
+  const int cmp_result = left.compare(right);
+  result = false;
   switch (comp_) {
     case EQUAL_TO: {
       result = (0 == cmp_result);
@@ -359,6 +368,10 @@ RC ArithmeticExpr::calc_value(const Value &left_value, const Value &right_value,
 {
   RC rc = RC::SUCCESS;
 
+  if (left_value.is_null() || right_value.is_null()) {
+    value.set_null();
+    return RC::SUCCESS;
+  }
   const AttrType target_type = value_type();
   value.set_type(target_type);
 

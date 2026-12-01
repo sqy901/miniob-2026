@@ -370,7 +370,7 @@ RC check_aggregate_expression(AggregateExpr &expression)
     case AggregateExpr::Type::SUM:
     case AggregateExpr::Type::AVG: {
       // 仅支持数值类型
-      if (!is_numerical_type(child_value_type)) {
+      if (!is_numerical_type(child_value_type) && child_value_type != AttrType::NULLS) {
         LOG_WARN("invalid child value type for aggregate expression: %d", static_cast<int>(child_value_type));
         return RC::INVALID_ARGUMENT;
       }

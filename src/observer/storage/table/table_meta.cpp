@@ -35,7 +35,8 @@ TableMeta::TableMeta(const TableMeta &other)
       indexes_(other.indexes_),
       storage_format_(other.storage_format_),
       storage_engine_(other.storage_engine_),
-      record_size_(other.record_size_)
+      record_size_(other.record_size_),
+      null_bitmap_offset_(other.null_bitmap_offset_)
 {}
 
 void TableMeta::swap(TableMeta &other) noexcept
@@ -44,6 +45,7 @@ void TableMeta::swap(TableMeta &other) noexcept
   fields_.swap(other.fields_);
   indexes_.swap(other.indexes_);
   std::swap(record_size_, other.record_size_);
+  std::swap(null_bitmap_offset_, other.null_bitmap_offset_);
 }
 
 RC TableMeta::init(int32_t table_id, const char *name, const vector<FieldMeta> *trx_fields,
@@ -84,7 +86,7 @@ RC TableMeta::init(int32_t table_id, const char *name, const vector<FieldMeta> *
     const AttrInfoSqlNode &attr_info = attributes[i];
     // `i` is the col_id of fields[i]
     rc = fields_[i + trx_field_num].init(
-      attr_info.name.c_str(), attr_info.type, field_offset, attr_info.length, true /*visible*/, i);
+      attr_info.name.c_str(), attr_info.type, field_offset, attr_info.length, true /*visible*/, i, attr_info.nullable);
     if (OB_FAIL(rc)) {
       LOG_ERROR("Failed to init field meta. table name=%s, field name: %s", name, attr_info.name.c_str());
       return rc;
@@ -94,7 +96,12 @@ RC TableMeta::init(int32_t table_id, const char *name, const vector<FieldMeta> *
   }
 
   primary_keys_ = primary_keys;
-  record_size_ = field_offset;
+  finish_record_layout(field_offset);
+  // PAX and LSM copy or reconstruct records differently. Their teams can
+  // propagate the bitmap through their record/chunk formats before enabling it.
+  if (null_bitmap_offset_ >= 0 && (storage_format != StorageFormat::ROW_FORMAT || storage_engine != StorageEngine::HEAP)) {
+    return RC::UNIMPLEMENTED;
+  }
 
   table_id_ = table_id;
   name_     = name;
@@ -102,6 +109,41 @@ RC TableMeta::init(int32_t table_id, const char *name, const vector<FieldMeta> *
   storage_engine_ = storage_engine;
   LOG_INFO("Sussessfully initialized table meta. table id=%d, name=%s", table_id, name);
   return RC::SUCCESS;
+}
+
+void TableMeta::finish_record_layout(int payload_size)
+{
+  record_size_        = payload_size;
+  null_bitmap_offset_ = -1;
+  for (const FieldMeta &field : fields_) {
+    if (field.nullable()) {
+      // User column IDs start at zero. Append the bitmap after the last
+      // payload byte so field offsets and legacy record layouts stay valid.
+      null_bitmap_offset_ = payload_size;
+      record_size_ += (field_num() - sys_field_num() + 7) / 8;
+      break;
+    }
+  }
+}
+
+bool TableMeta::field_is_null(const char *record, const FieldMeta &field) const
+{
+  if (!field.nullable()) {
+    return false;
+  }
+  const auto *bitmap = reinterpret_cast<const unsigned char *>(record + null_bitmap_offset_);
+  return (bitmap[field.field_id() / 8] & (1u << (field.field_id() % 8))) != 0;
+}
+
+void TableMeta::set_field_null(char *record, const FieldMeta &field, bool is_null) const
+{
+  if (!field.nullable()) {
+    return;
+  }
+  auto *bitmap = reinterpret_cast<unsigned char *>(record + null_bitmap_offset_);
+  const unsigned char mask = 1u << (field.field_id() % 8);
+  auto &byte = bitmap[field.field_id() / 8];
+  byte = is_null ? (byte | mask) : (byte & ~mask);
 }
 
 RC TableMeta::add_index(const IndexMeta &index)
@@ -287,13 +329,14 @@ int TableMeta::deserialize(istream &is)
   storage_engine_ = static_cast<StorageEngine>(storage_engine);
   name_.swap(table_name);
   fields_.swap(fields);
-  record_size_ = fields_.back().offset() + fields_.back().len() - fields_.begin()->offset();
 
   for (const FieldMeta &field_meta : fields_) {
     if (!field_meta.visible()) {
       trx_fields_.push_back(field_meta); // 字段加上trx标识更好
     }
   }
+
+  finish_record_layout(fields_.back().offset() + fields_.back().len());
 
   const Json::Value &indexes_value = table_value[FIELD_INDEXES];
   if (!indexes_value.empty()) {

@@ -200,6 +200,9 @@ void Value::set_empty_string(int len)
 void Value::set_value(const Value &value)
 {
   switch (value.attr_type_) {
+    case AttrType::NULLS: {
+      set_null();
+    } break;
     case AttrType::INTS: {
       set_int(value.get_int());
     } break;
@@ -255,7 +258,15 @@ string Value::to_string() const
   return res;
 }
 
-int Value::compare(const Value &other) const { return DataType::type_instance(this->attr_type_)->compare(*this, other); }
+int Value::compare(const Value &other) const
+{
+  // Internal order: NULL is the smallest value and ties with another NULL.
+  // ComparisonExpr handles the SQL predicate rules before it calls compare.
+  if (is_null() || other.is_null()) {
+    return static_cast<int>(other.is_null()) - static_cast<int>(is_null());
+  }
+  return DataType::type_instance(attr_type_)->compare(*this, other);
+}
 
 int Value::get_int() const
 {

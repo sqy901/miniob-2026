@@ -31,3 +31,8 @@ unique_ptr<LogicalProperty> TableGetLogicalOperator::find_log_prop(const vector<
   // TODO: think about predicates.
   return make_unique<LogicalProperty>(card);
 }
+bool TableGetLogicalOperator::supports_chunk() const
+{
+  // ROW pages have no chunk reader, and their SQL NULL bitmap is row-local.
+  return table_->table_meta().storage_format() == StorageFormat::PAX_FORMAT;
+}
