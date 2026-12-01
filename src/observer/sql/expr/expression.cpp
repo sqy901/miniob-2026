@@ -56,7 +56,8 @@ bool ValueExpr::equal(const Expression &other) const
     return false;
   }
   const auto &other_value_expr = static_cast<const ValueExpr &>(other);
-  return value_.compare(other_value_expr.get_value()) == 0;
+  const Value &other_value = other_value_expr.get_value();
+  return value_.attr_type() == other_value.attr_type() && value_.compare_for_ordering(other_value) == 0;
 }
 
 RC ValueExpr::get_value(const Tuple &tuple, Value &value) const
@@ -346,8 +347,10 @@ bool ArithmeticExpr::equal(const Expression &other) const
     return false;
   }
   auto &other_arith_expr = static_cast<const ArithmeticExpr &>(other);
-  return arithmetic_type_ == other_arith_expr.arithmetic_type() && left_->equal(*other_arith_expr.left_) &&
-         right_->equal(*other_arith_expr.right_);
+  if (arithmetic_type_ != other_arith_expr.arithmetic_type() || !left_->equal(*other_arith_expr.left_)) {
+    return false;
+  }
+  return right_ ? other_arith_expr.right_ && right_->equal(*other_arith_expr.right_) : !other_arith_expr.right_;
 }
 AttrType ArithmeticExpr::value_type() const
 {
@@ -484,10 +487,12 @@ RC ArithmeticExpr::get_value(const Tuple &tuple, Value &value) const
     LOG_WARN("failed to get value of left expression. rc=%s", strrc(rc));
     return rc;
   }
-  rc = right_->get_value(tuple, right_value);
-  if (rc != RC::SUCCESS) {
-    LOG_WARN("failed to get value of right expression. rc=%s", strrc(rc));
-    return rc;
+  if (right_) {
+    rc = right_->get_value(tuple, right_value);
+    if (OB_FAIL(rc)) {
+      LOG_WARN("failed to get value of right expression. rc=%s", strrc(rc));
+      return rc;
+    }
   }
   return calc_value(left_value, right_value, value);
 }

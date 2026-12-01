@@ -13,6 +13,7 @@ See the Mulan PSL v2 for more details. */
 //
 
 #include "sql/stmt/select_stmt.h"
+#include "sql/expr/expression_iterator.h"
 #include "common/lang/string.h"
 #include "common/log/log.h"
 #include "sql/stmt/filter_stmt.h"
@@ -73,11 +74,29 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
     }
   }
 
+  function<RC(unique_ptr<Expression> &)> validate_group_key = [&](unique_ptr<Expression> &expression) {
+    if (expression->type() == ExprType::AGGREGATION) {
+      return RC::INVALID_ARGUMENT;
+    }
+    return ExpressionIterator::iterate_child_expr(*expression, validate_group_key);
+  };
+
   vector<unique_ptr<Expression>> group_by_expressions;
   for (unique_ptr<Expression> &expression : select_sql.group_by) {
+    if (expression->type() == ExprType::STAR) {
+      return RC::INVALID_ARGUMENT;
+    }
+    const size_t previous_size = group_by_expressions.size();
     RC rc = expression_binder.bind_expression(expression, group_by_expressions);
     if (OB_FAIL(rc)) {
       LOG_INFO("bind expression failed. rc=%s", strrc(rc));
+      return rc;
+    }
+    if (group_by_expressions.size() != previous_size + 1) {
+      return RC::INVALID_ARGUMENT;
+    }
+    rc = validate_group_key(group_by_expressions.back());
+    if (OB_FAIL(rc)) {
       return rc;
     }
   }

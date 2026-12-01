@@ -87,7 +87,7 @@ RC ExtremumAggregator::accumulate(const Value &value)
   }
   // Any team-added type (for example DATE) can participate via Value::compare
   // and Value copy semantics. No date parsing or encoding belongs here.
-  const int comparison = value.compare(value_);
+  const int comparison = value.compare_for_ordering(value_);
   if (minimum_ ? comparison < 0 : comparison > 0) {
     value_ = value;
   }

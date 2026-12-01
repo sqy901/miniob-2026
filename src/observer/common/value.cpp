@@ -14,6 +14,8 @@ See the Mulan PSL v2 for more details. */
 
 #include "common/value.h"
 
+#include <cmath>
+
 #include "common/lang/comparator.h"
 #include "common/lang/exception.h"
 #include "common/lang/sstream.h"
@@ -266,6 +268,21 @@ int Value::compare(const Value &other) const
     return static_cast<int>(other.is_null()) - static_cast<int>(is_null());
   }
   return DataType::type_instance(attr_type_)->compare(*this, other);
+}
+
+int Value::compare_for_ordering(const Value &other) const
+{
+  if (attr_type_ == AttrType::FLOATS && other.attr_type_ == AttrType::FLOATS) {
+    const float left  = get_float();
+    const float right = other.get_float();
+    // Equal NaNs tie and follow finite values. Normalize neither operand:
+    // direct float equality already treats the two signed zeros as equal.
+    if (std::isnan(left) || std::isnan(right)) {
+      return static_cast<int>(std::isnan(left)) - static_cast<int>(std::isnan(right));
+    }
+    return static_cast<int>(left > right) - static_cast<int>(left < right);
+  }
+  return compare(other);
 }
 
 int Value::get_int() const

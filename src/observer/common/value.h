@@ -98,6 +98,8 @@ public:
   string to_string() const;
 
   int compare(const Value &other) const;
+  // Sorting and grouping need transitive equality for stored floating values.
+  int compare_for_ordering(const Value &other) const;
 
   char *data() const;
 

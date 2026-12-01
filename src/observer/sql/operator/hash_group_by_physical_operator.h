@@ -15,21 +15,14 @@ See the Mulan PSL v2 for more details. */
 #pragma once
 
 #include "sql/operator/group_by_physical_operator.h"
+#include "common/lang/unordered_map.h"
 #include "sql/expr/composite_tuple.h"
 
-/**
- * @brief Group By Hash 方式物理算子
- * @ingroup PhysicalOperator
- * @details 通过 hash 的方式进行 group by 操作。当聚合函数存在 group by
- * 表达式时，默认采用这个物理算子（当前也只有这个物理算子）。 NOTE:
- * 当前并没有使用hash方式实现，而是每次使用线性查找的方式。
- */
+/** Row-mode hash aggregation over one or more grouping expressions. */
 class HashGroupByPhysicalOperator : public GroupByPhysicalOperator
 {
 public:
   HashGroupByPhysicalOperator(vector<unique_ptr<Expression>> &&group_by_exprs, vector<Expression *> &&expressions);
-
-  virtual ~HashGroupByPhysicalOperator() = default;
 
   PhysicalOperatorType type() const override { return PhysicalOperatorType::HASH_GROUP_BY; }
   OpType               get_op_type() const override { return OpType::HASHGROUPBY; }
@@ -37,26 +30,26 @@ public:
   RC open(Trx *trx) override;
   RC next() override;
   RC close() override;
-
   Tuple *current_tuple() override;
 
 private:
-  using AggregatorList = GroupByPhysicalOperator::AggregatorList;
-  using GroupValueType = GroupByPhysicalOperator::GroupValueType;
-  /// 聚合出来的一组数据
-  using GroupType = tuple<ValueListTuple, GroupValueType>;
+  using GroupKey = vector<Value>;
 
-private:
-  RC find_group(const Tuple &child_tuple, GroupType *&found_group);
+  struct KeyHash
+  {
+    size_t operator()(const GroupKey &key) const;
+  };
 
-private:
-  vector<unique_ptr<Expression>> group_by_exprs_;
+  struct KeyEqual
+  {
+    bool operator()(const GroupKey &left, const GroupKey &right) const;
+  };
 
-  /// 一组一条数据
-  /// pair的first是group by 的值列表，second是计算出来的表达式值列表
-  /// TODO 改成hash/unordered_map
-  vector<GroupType> groups_;
+  RC find_or_create_group(const Tuple &tuple, size_t &group_index);
 
-  vector<GroupType>::iterator current_group_;
-  bool                        first_emited_ = false;  /// 第一条数据是否已经输出
+  vector<unique_ptr<Expression>>                      group_by_exprs_;
+  unordered_map<GroupKey, size_t, KeyHash, KeyEqual> group_indexes_;
+  // Keep groups in first-seen order for repeatable output without ORDER BY.
+  vector<GroupValueType> groups_;
+  size_t                 next_group_ = 0;
 };

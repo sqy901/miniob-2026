@@ -12,168 +12,156 @@ See the Mulan PSL v2 for more details. */
 // Created by WangYunlai on 2024/05/30.
 //
 
-#include "common/log/log.h"
 #include "sql/operator/hash_group_by_physical_operator.h"
-#include "sql/expr/expression_tuple.h"
-#include "sql/expr/composite_tuple.h"
 
-using namespace std;
-using namespace common;
+#include <cmath>
+#include <functional>
+#include <string_view>
+
+#include "sql/expr/expression_tuple.h"
 
 HashGroupByPhysicalOperator::HashGroupByPhysicalOperator(
     vector<unique_ptr<Expression>> &&group_by_exprs, vector<Expression *> &&expressions)
     : GroupByPhysicalOperator(std::move(expressions)), group_by_exprs_(std::move(group_by_exprs))
+{}
+
+size_t HashGroupByPhysicalOperator::KeyHash::operator()(const GroupKey &key) const
 {
+  size_t result = 0;
+  for (const Value &value : key) {
+    size_t component = static_cast<size_t>(value.attr_type());
+    switch (value.attr_type()) {
+      case AttrType::INTS: component = std::hash<int>{}(value.get_int()); break;
+      case AttrType::FLOATS: {
+        const float number = value.get_float();
+        component = std::isnan(number) ? 0 : std::hash<float>{}(number == 0 ? 0.0f : number);
+      } break;
+      case AttrType::CHARS:
+        component = std::hash<std::string_view>{}(std::string_view(value.data(), value.length()));
+        break;
+      default:
+        // NULL and future comparable types (e.g. DATE) use a type-level
+        // hash. The equality check still compares their original values.
+        break;
+    }
+    result ^= component + 0x9e3779b9U + (result << 6) + (result >> 2);
+  }
+  return result;
+}
+
+bool HashGroupByPhysicalOperator::KeyEqual::operator()(const GroupKey &left, const GroupKey &right) const
+{
+  if (left.size() != right.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < left.size(); ++i) {
+    if (left[i].attr_type() != right[i].attr_type() || left[i].compare_for_ordering(right[i]) != 0) {
+      return false;
+    }
+  }
+  return true;
 }
 
 RC HashGroupByPhysicalOperator::open(Trx *trx)
 {
-  ASSERT(children_.size() == 1, "group by operator only support one child, but got %d", children_.size());
+  ASSERT(children_.size() == 1, "hash group by requires one child");
+  group_indexes_.clear();
+  groups_.clear();
+  next_group_ = 0;
 
-  PhysicalOperator &child = *children_[0];
-  RC                rc    = child.open(trx);
+  PhysicalOperator &child = *children_.front();
+  RC rc = child.open(trx);
   if (OB_FAIL(rc)) {
-    LOG_INFO("failed to open child operator. rc=%s", strrc(rc));
     return rc;
   }
 
-  ExpressionTuple<Expression *> group_value_expression_tuple(value_expressions_);
-
-  ValueListTuple group_by_evaluated_tuple;
-
+  ExpressionTuple<Expression *> aggregate_inputs(value_expressions_);
   while (OB_SUCC(rc = child.next())) {
-    Tuple *child_tuple = child.current_tuple();
-    if (nullptr == child_tuple) {
-      LOG_WARN("failed to get tuple from child operator. rc=%s", strrc(rc));
+    Tuple *tuple = child.current_tuple();
+    if (tuple == nullptr) {
       return RC::INTERNAL;
     }
 
-    // 找到对应的group
-    GroupType *found_group = nullptr;
-    rc                     = find_group(*child_tuple, found_group);
+    size_t index;
+    rc = find_or_create_group(*tuple, index);
     if (OB_FAIL(rc)) {
-      LOG_WARN("failed to find group. rc=%s", strrc(rc));
       return rc;
     }
 
-    // 计算需要做聚合的值
-    group_value_expression_tuple.set_tuple(child_tuple);
-
-    // 计算聚合值
-    GroupValueType &group_value = get<1>(*found_group);
-    rc = aggregate(get<0>(group_value), group_value_expression_tuple);
+    aggregate_inputs.set_tuple(tuple);
+    rc = aggregate(get<0>(groups_[index]), aggregate_inputs);
     if (OB_FAIL(rc)) {
-      LOG_WARN("failed to aggregate values. rc=%s", strrc(rc));
       return rc;
     }
   }
-
-  if (RC::RECORD_EOF == rc) {
-    rc = RC::SUCCESS;
-  }
-
-  if (OB_FAIL(rc)) {
-    LOG_WARN("failed to get next tuple. rc=%s", strrc(rc));
+  if (rc != RC::RECORD_EOF) {
     return rc;
   }
 
-  // 得到最终聚合后的值
-  for (GroupType &group : groups_) {
-    GroupValueType &group_value = get<1>(group);
-    rc = evaluate(group_value);
+  for (GroupValueType &group : groups_) {
+    rc = evaluate(group);
     if (OB_FAIL(rc)) {
-      LOG_WARN("failed to evaluate group value. rc=%s", strrc(rc));
       return rc;
     }
   }
-
-  current_group_ = groups_.begin();
-  first_emited_  = false;
-  return rc;
+  return RC::SUCCESS;
 }
 
 RC HashGroupByPhysicalOperator::next()
 {
-  if (current_group_ == groups_.end()) {
+  if (next_group_ >= groups_.size()) {
     return RC::RECORD_EOF;
   }
-
-  if (first_emited_) {
-    ++current_group_;
-  } else {
-    first_emited_ = true;
-  }
-  if (current_group_ == groups_.end()) {
-    return RC::RECORD_EOF;
-  }
-
+  ++next_group_;
   return RC::SUCCESS;
 }
 
 RC HashGroupByPhysicalOperator::close()
 {
-  children_[0]->close();
-  LOG_INFO("close group by operator");
-  return RC::SUCCESS;
+  group_indexes_.clear();
+  groups_.clear();
+  next_group_ = 0;
+  return children_.front()->close();
 }
 
 Tuple *HashGroupByPhysicalOperator::current_tuple()
 {
-  if (current_group_ != groups_.end()) {
-    GroupValueType &group_value = get<1>(*current_group_);
-    return &get<1>(group_value);
-  }
-  return nullptr;
+  return next_group_ == 0 ? nullptr : &get<1>(groups_[next_group_ - 1]);
 }
 
-RC HashGroupByPhysicalOperator::find_group(const Tuple &child_tuple, GroupType *&found_group)
+RC HashGroupByPhysicalOperator::find_or_create_group(const Tuple &tuple, size_t &group_index)
 {
-  found_group = nullptr;
+  GroupKey key;
+  key.reserve(group_by_exprs_.size());
+  for (const auto &expr : group_by_exprs_) {
+    Value value;
+    RC rc = expr->get_value(tuple, value);
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+    key.push_back(std::move(value));
+  }
 
-  RC rc = RC::SUCCESS;
+  auto [entry, inserted] = group_indexes_.try_emplace(std::move(key), groups_.size());
+  group_index = entry->second;
+  if (!inserted) {
+    return RC::SUCCESS;
+  }
 
-  ExpressionTuple<unique_ptr<Expression>> group_by_expression_tuple(group_by_exprs_);
-  ValueListTuple                          group_by_evaluated_tuple;
-  group_by_expression_tuple.set_tuple(&child_tuple);
-  rc = ValueListTuple::make(group_by_expression_tuple, group_by_evaluated_tuple);
+  // Row expressions find columns by TupleCellSpec (table + field). Save
+  // one owned input row so qualified fields and expressions over them still
+  // work after the child advances. The plan has checked that they are grouped.
+  auto representative = make_unique<ValueListTuple>();
+  RC rc = ValueListTuple::make(tuple, *representative);
   if (OB_FAIL(rc)) {
-    LOG_WARN("failed to get values from expression tuple. rc=%s", strrc(rc));
+    group_indexes_.erase(entry);
     return rc;
   }
 
-  // 找到对应的group
-  for (GroupType &group : groups_) {
-    int compare_result = 0;
-    rc                 = group_by_evaluated_tuple.compare(get<0>(group), compare_result);
-    if (OB_FAIL(rc)) {
-      LOG_WARN("failed to compare group by values. rc=%s", strrc(rc));
-      return rc;
-    }
-
-    if (compare_result == 0) {
-      found_group = &group;
-      break;
-    }
-  }
-
-  // 如果没有找到对应的group，创建一个新的group
-  if (nullptr == found_group) {
-    AggregatorList aggregator_list;
-    create_aggregator_list(aggregator_list);
-
-    ValueListTuple child_tuple_to_value;
-    rc = ValueListTuple::make(child_tuple, child_tuple_to_value);
-    if (OB_FAIL(rc)) {
-      LOG_WARN("failed to make tuple to value list. rc=%s", strrc(rc));
-      return rc;
-    }
-
-    CompositeTuple composite_tuple;
-    composite_tuple.add_tuple(make_unique<ValueListTuple>(std::move(child_tuple_to_value)));
-    groups_.emplace_back(std::move(group_by_evaluated_tuple), 
-                         GroupValueType(std::move(aggregator_list), std::move(composite_tuple)));
-    found_group = &groups_.back();
-  }
-
-  return rc;
+  AggregatorList aggregators;
+  create_aggregator_list(aggregators);
+  CompositeTuple result;
+  result.add_tuple(std::move(representative));
+  groups_.emplace_back(std::move(aggregators), std::move(result));
+  return RC::SUCCESS;
 }
