@@ -35,3 +35,36 @@ public:
   RC accumulate(const Value &value) override;
   RC evaluate(Value &result) override;
 };
+
+class CountAggregator : public Aggregator
+{
+public:
+  RC accumulate(const Value &value) override;
+  RC evaluate(Value &result) override;
+
+private:
+  int count_ = 0;
+};
+
+class AvgAggregator : public Aggregator
+{
+public:
+  RC accumulate(const Value &value) override;
+  RC evaluate(Value &result) override;
+
+private:
+  double sum_ = 0;
+  size_t count_ = 0;
+};
+
+class ExtremumAggregator : public Aggregator
+{
+public:
+  explicit ExtremumAggregator(bool minimum) : minimum_(minimum) {}
+
+  RC accumulate(const Value &value) override;
+  RC evaluate(Value &result) override;
+
+private:
+  bool minimum_;
+};

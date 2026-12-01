@@ -24,3 +24,15 @@ GroupByLogicalOperator::GroupByLogicalOperator(vector<unique_ptr<Expression>> &&
   group_by_expressions_ = std::move(group_by_exprs);
   aggregate_expressions_ = std::move(expressions);
 }
+
+bool GroupByLogicalOperator::supports_chunk() const
+{
+  // The vectorized aggregate-state API only supports SUM. Plan the entire
+  // subtree in row mode when it needs one of the other accumulators.
+  for (const Expression *expression : aggregate_expressions_) {
+    if (static_cast<const AggregateExpr *>(expression)->aggregate_type() != AggregateExpr::Type::SUM) {
+      return false;
+    }
+  }
+  return LogicalOperator::supports_chunk();
+}

@@ -591,18 +591,14 @@ bool AggregateExpr::equal(const Expression &other) const
 
 unique_ptr<Aggregator> AggregateExpr::create_aggregator() const
 {
-  unique_ptr<Aggregator> aggregator;
   switch (aggregate_type_) {
-    case Type::SUM: {
-      aggregator = make_unique<SumAggregator>();
-      break;
-    }
-    default: {
-      ASSERT(false, "unsupported aggregate type");
-      break;
-    }
+    case Type::COUNT: return make_unique<CountAggregator>();
+    case Type::SUM:   return make_unique<SumAggregator>();
+    case Type::AVG:   return make_unique<AvgAggregator>();
+    case Type::MIN:   return make_unique<ExtremumAggregator>(true);
+    case Type::MAX:   return make_unique<ExtremumAggregator>(false);
   }
-  return aggregator;
+  return nullptr;
 }
 
 RC AggregateExpr::get_value(const Tuple &tuple, Value &value) const

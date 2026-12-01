@@ -418,9 +418,12 @@ RC ExpressionBinder::bind_aggregate_expression(
   unique_ptr<Expression>        &child_expr = unbound_aggregate_expr->child();
   vector<unique_ptr<Expression>> child_bound_expressions;
 
-  if (child_expr->type() == ExprType::STAR && aggregate_type == AggregateExpr::Type::COUNT) {
-    ValueExpr *value_expr = new ValueExpr(Value(1));
-    child_expr.reset(value_expr);
+  if (child_expr->type() == ExprType::STAR) {
+    if (aggregate_type != AggregateExpr::Type::COUNT) {
+      return RC::INVALID_ARGUMENT;
+    }
+    // COUNT(*) supplies a non-null value for every input row.
+    child_expr = make_unique<ValueExpr>(Value(1));
   } else {
     rc = bind_expression(child_expr, child_bound_expressions);
     if (OB_FAIL(rc)) {
