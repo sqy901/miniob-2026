@@ -55,6 +55,22 @@ RC get_table_and_field(Db *db, Table *default_table, unordered_map<string, Table
 {
   if (common::is_blank(attr.relation_name.c_str())) {
     table = default_table;
+    if (table == nullptr && tables != nullptr) {
+      // An unqualified column is legal when it resolves to one visible table.
+      for (const auto &entry : *tables) {
+        const FieldMeta *candidate = entry.second->table_meta().field(attr.attribute_name.c_str());
+        if (candidate != nullptr) {
+          if (table != nullptr) {
+            LOG_WARN("ambiguous column: %s", attr.attribute_name.c_str());
+            return RC::INVALID_ARGUMENT;
+          }
+          table = entry.second;
+        }
+      }
+      if (table == nullptr) {
+        return RC::SCHEMA_FIELD_NOT_EXIST;
+      }
+    }
   } else if (nullptr != tables) {
     auto iter = tables->find(attr.relation_name);
     if (iter != tables->end()) {
@@ -89,7 +105,7 @@ RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<st
     return RC::INVALID_ARGUMENT;
   }
 
-  filter_unit = new FilterUnit;
+  auto unit = make_unique<FilterUnit>();
 
   if (condition.left_is_attr) {
     Table           *table = nullptr;
@@ -101,11 +117,11 @@ RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<st
     }
     FilterObj filter_obj;
     filter_obj.init_attr(Field(table, field));
-    filter_unit->set_left(filter_obj);
+    unit->set_left(filter_obj);
   } else {
     FilterObj filter_obj;
     filter_obj.init_value(condition.left_value);
-    filter_unit->set_left(filter_obj);
+    unit->set_left(filter_obj);
   }
 
   if (condition.right_is_attr) {
@@ -118,15 +134,15 @@ RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<st
     }
     FilterObj filter_obj;
     filter_obj.init_attr(Field(table, field));
-    filter_unit->set_right(filter_obj);
+    unit->set_right(filter_obj);
   } else {
     FilterObj filter_obj;
     filter_obj.init_value(condition.right_value);
-    filter_unit->set_right(filter_obj);
+    unit->set_right(filter_obj);
   }
 
-  filter_unit->set_comp(comp);
+  unit->set_comp(comp);
 
-  // 检查两个类型是否能够比较
+  filter_unit = unit.release();
   return rc;
 }

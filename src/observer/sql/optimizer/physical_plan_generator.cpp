@@ -317,9 +317,10 @@ RC PhysicalPlanGenerator::create_plan(JoinLogicalOperator &join_oper, unique_ptr
     return RC::INTERNAL;
   }
   if (session->hash_join_on() && can_use_hash_join(join_oper)) {
-    // your code here
+    // Hash-join lab integration: transfer the join predicates here only once
+    // its implementation handles equality keys, residual predicates and NULL.
   } else {
-    unique_ptr<PhysicalOperator> join_physical_oper(new NestedLoopJoinPhysicalOperator());
+    auto join_physical_oper = make_unique<NestedLoopJoinPhysicalOperator>(std::move(join_oper.get_join_predicates()));
     for (auto &child_oper : child_opers) {
       unique_ptr<PhysicalOperator> child_physical_oper;
       rc = create(*child_oper, child_physical_oper, session);

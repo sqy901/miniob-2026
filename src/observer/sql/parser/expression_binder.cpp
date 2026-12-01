@@ -31,14 +31,22 @@ Table *BinderContext::find_table(const char *table_name) const
 }
 
 ////////////////////////////////////////////////////////////////////////////////
-static void wildcard_fields(Table *table, vector<unique_ptr<Expression>> &expressions)
+static string result_field_name(const Field &field, bool qualified)
+{
+  if (qualified) {
+    return string(field.table_name()) + "." + field.field_name();
+  }
+  return field.field_name();
+}
+
+static void wildcard_fields(Table *table, bool qualified, vector<unique_ptr<Expression>> &expressions)
 {
   const TableMeta &table_meta = table->table_meta();
   const int        field_num  = table_meta.field_num();
   for (int i = table_meta.sys_field_num(); i < field_num; i++) {
     Field      field(table, table_meta.field(i));
     FieldExpr *field_expr = new FieldExpr(field);
-    field_expr->set_name(field.field_name());
+    field_expr->set_name(result_field_name(field, qualified));
     expressions.emplace_back(field_expr);
   }
 }
@@ -124,7 +132,7 @@ RC ExpressionBinder::bind_star_expression(
   }
 
   for (Table *table : tables_to_wildcard) {
-    wildcard_fields(table, bound_expressions);
+    wildcard_fields(table, context_.query_tables().size() > 1, bound_expressions);
   }
 
   return RC::SUCCESS;
@@ -144,12 +152,18 @@ RC ExpressionBinder::bind_unbound_field_expression(
 
   Table *table = nullptr;
   if (is_blank(table_name)) {
-    if (context_.query_tables().size() != 1) {
-      LOG_INFO("cannot determine table for field: %s", field_name);
-      return RC::SCHEMA_TABLE_NOT_EXIST;
+    for (Table *candidate : context_.query_tables()) {
+      if (candidate->table_meta().field(field_name) != nullptr) {
+        if (table != nullptr) {
+          LOG_INFO("ambiguous field: %s", field_name);
+          return RC::INVALID_ARGUMENT;
+        }
+        table = candidate;
+      }
     }
-
-    table = context_.query_tables()[0];
+    if (table == nullptr) {
+      return RC::SCHEMA_FIELD_MISSING;
+    }
   } else {
     table = context_.find_table(table_name);
     if (nullptr == table) {
@@ -159,7 +173,7 @@ RC ExpressionBinder::bind_unbound_field_expression(
   }
 
   if (0 == strcmp(field_name, "*")) {
-    wildcard_fields(table, bound_expressions);
+    wildcard_fields(table, context_.query_tables().size() > 1, bound_expressions);
   } else {
     const FieldMeta *field_meta = table->table_meta().field(field_name);
     if (nullptr == field_meta) {
@@ -169,7 +183,7 @@ RC ExpressionBinder::bind_unbound_field_expression(
 
     Field      field(table, field_meta);
     FieldExpr *field_expr = new FieldExpr(field);
-    field_expr->set_name(field_name);
+    field_expr->set_name(result_field_name(field, context_.query_tables().size() > 1));
     bound_expressions.emplace_back(field_expr);
   }
 
@@ -421,7 +435,7 @@ RC ExpressionBinder::bind_aggregate_expression(
   vector<unique_ptr<Expression>> child_bound_expressions;
 
   if (child_expr->type() == ExprType::STAR) {
-    if (aggregate_type != AggregateExpr::Type::COUNT) {
+    if (aggregate_type != AggregateExpr::Type::COUNT || !is_blank(static_cast<StarExpr *>(child_expr.get())->table_name())) {
       return RC::INVALID_ARGUMENT;
     }
     // COUNT(*) supplies a non-null value for every input row.

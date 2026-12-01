@@ -101,20 +101,43 @@ RC LogicalPlanGenerator::create_plan(SelectStmt *select_stmt, unique_ptr<Logical
     return rc;
   }
 
-  const vector<Table *> &tables = select_stmt->tables();
-  for (Table *table : tables) {
-
-    unique_ptr<LogicalOperator> table_get_oper(new TableGetLogicalOperator(table, ReadWriteMode::READ_ONLY));
+  // Each explicit INNER JOIN chain is left-deep; commas combine complete chains.
+  auto append_chain = [&table_oper](unique_ptr<LogicalOperator> chain) {
     if (table_oper == nullptr) {
-      table_oper = std::move(table_get_oper);
+      table_oper = std::move(chain);
     } else {
-      JoinLogicalOperator *join_oper = new JoinLogicalOperator;
-      join_oper->add_child(std::move(table_oper));
-      join_oper->add_child(std::move(table_get_oper));
-      table_oper = unique_ptr<LogicalOperator>(join_oper);
+      auto cross = make_unique<JoinLogicalOperator>();
+      cross->add_child(std::move(table_oper));
+      cross->add_child(std::move(chain));
+      table_oper = std::move(cross);
+    }
+  };
+
+  unique_ptr<LogicalOperator> chain;
+  const auto &tables = select_stmt->tables();
+  const auto &join_filters = select_stmt->join_filters();
+  for (size_t i = 0; i < tables.size(); ++i) {
+    auto scan = make_unique<TableGetLogicalOperator>(tables[i], ReadWriteMode::READ_ONLY);
+    const auto &on = join_filters[i];
+    if (on == nullptr) {
+      if (chain != nullptr) {
+        append_chain(std::move(chain));
+      }
+      chain = std::move(scan);
+    } else {
+      auto join = make_unique<JoinLogicalOperator>();
+      rc = create_comparisons(*on, join->get_join_predicates());
+      if (OB_FAIL(rc)) {
+        return rc;
+      }
+      join->add_child(std::move(chain));
+      join->add_child(std::move(scan));
+      chain = std::move(join);
     }
   }
-
+  if (chain != nullptr) {
+    append_chain(std::move(chain));
+  }
 
   if (predicate_oper) {
     if (*last_oper) {
@@ -160,10 +183,23 @@ RC LogicalPlanGenerator::create_plan(SelectStmt *select_stmt, unique_ptr<Logical
 
 RC LogicalPlanGenerator::create_plan(FilterStmt *filter_stmt, unique_ptr<LogicalOperator> &logical_operator)
 {
-  RC                                  rc = RC::SUCCESS;
-  vector<unique_ptr<Expression>> cmp_exprs;
-  const vector<FilterUnit *>    &filter_units = filter_stmt->filter_units();
-  for (const FilterUnit *filter_unit : filter_units) {
+  vector<unique_ptr<Expression>> comparisons;
+  RC rc = create_comparisons(*filter_stmt, comparisons);
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+
+  if (!comparisons.empty()) {
+    auto predicate = make_unique<ConjunctionExpr>(ConjunctionExpr::Type::AND, comparisons);
+    logical_operator = make_unique<PredicateLogicalOperator>(std::move(predicate));
+  }
+  return RC::SUCCESS;
+}
+
+RC LogicalPlanGenerator::create_comparisons(const FilterStmt &filter, vector<unique_ptr<Expression>> &comparisons)
+{
+  RC rc = RC::SUCCESS;
+  for (const FilterUnit *filter_unit : filter.filter_units()) {
     const FilterObj &filter_obj_left  = filter_unit->left();
     const FilterObj &filter_obj_right = filter_unit->right();
 
@@ -217,18 +253,9 @@ RC LogicalPlanGenerator::create_plan(FilterStmt *filter_stmt, unique_ptr<Logical
       }
     }
 
-    ComparisonExpr *cmp_expr = new ComparisonExpr(filter_unit->comp(), std::move(left), std::move(right));
-    cmp_exprs.emplace_back(cmp_expr);
+    comparisons.push_back(make_unique<ComparisonExpr>(filter_unit->comp(), std::move(left), std::move(right)));
   }
-
-  unique_ptr<PredicateLogicalOperator> predicate_oper;
-  if (!cmp_exprs.empty()) {
-    unique_ptr<ConjunctionExpr> conjunction_expr(new ConjunctionExpr(ConjunctionExpr::Type::AND, cmp_exprs));
-    predicate_oper = unique_ptr<PredicateLogicalOperator>(new PredicateLogicalOperator(std::move(conjunction_expr)));
-  }
-
-  logical_operator = std::move(predicate_oper);
-  return rc;
+  return RC::SUCCESS;
 }
 
 int LogicalPlanGenerator::implicit_cast_cost(AttrType from, AttrType to)

@@ -14,7 +14,6 @@ See the Mulan PSL v2 for more details. */
 
 #pragma once
 
-#include "common/lang/vector.h"
 #include "sql/optimizer/rewrite_rule.h"
 
 /**
@@ -30,7 +29,4 @@ public:
 
   RC rewrite(unique_ptr<LogicalOperator> &oper, bool &change_made) override;
 
-private:
-  RC   get_exprs_can_pushdown(unique_ptr<Expression> &expr, vector<unique_ptr<Expression>> &pushdown_exprs);
-  bool is_empty_predicate(unique_ptr<Expression> &expr);
 };

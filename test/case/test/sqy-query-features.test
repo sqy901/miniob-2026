@@ -1,0 +1,43 @@
+-- echo Setup
+create table items(id int not null, grp int nullable, amount float null, label char(8));
+create table points(grp int null, bonus int, flag int);
+create table enabled(flag int, active int);
+create table empty_items(id int);
+insert into items values(1,1,10.0,'b');
+insert into items values(2,1,20.0,'a');
+insert into items values(3,2,null,'c');
+insert into items values(4,null,8.0,'d');
+insert into items values(5,null,null,'e');
+insert into items values(6,0,4.0,'z');
+insert into points values(1,7,1);
+insert into points values(1,12,1);
+insert into points values(2,10,0);
+insert into points values(0,8,1);
+insert into points values(null,99,1);
+insert into enabled values(0,0);
+insert into enabled values(1,1);
+create index items_grp on items(grp);
+
+-- echo Aggregation and empty input
+select count(*),count(amount),min(amount),max(amount),avg(amount) from items;
+select count(*),count(id),min(id),avg(id) from empty_items;
+select count(*) from items where 1=0;
+select count() from items;
+select max(amount,grp) from items;
+
+-- echo NULL and indexed zero
+select id from items where grp is null order by id;
+select id from items where grp=0;
+select count(*) from items where grp=null;
+
+-- echo Hidden sort keys and mixed directions
+select id,label from items order by grp,amount desc,id;
+
+-- echo Composite grouping
+select grp,amount,count(*) from items where id>=3 group by grp,amount order by grp,amount desc;
+
+-- echo Local ON predicate and qualified column names
+select items.id,points.bonus from items inner join points on items.grp=points.grp and points.bonus>8 order by items.id;
+
+-- echo Combined JOIN, WHERE, GROUP BY, aggregate, NULL and ORDER BY
+select items.grp,count(*),avg(items.amount),max(points.bonus) from items inner join points on items.grp=points.grp and points.bonus>5 inner join enabled on points.flag=enabled.flag where enabled.active=1 group by items.grp order by max(points.bonus) desc,items.grp;

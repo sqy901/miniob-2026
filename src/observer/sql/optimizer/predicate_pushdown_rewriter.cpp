@@ -13,114 +13,92 @@ See the Mulan PSL v2 for more details. */
 //
 
 #include "sql/optimizer/predicate_pushdown_rewriter.h"
-#include "common/log/log.h"
-#include "sql/expr/expression.h"
-#include "sql/operator/logical_operator.h"
+#include "sql/expr/expression_iterator.h"
 #include "sql/operator/table_get_logical_operator.h"
+
+namespace {
+
+TableGetLogicalOperator *find_scan(LogicalOperator &source, const Table *table)
+{
+  if (source.type() == LogicalOperatorType::TABLE_GET) {
+    auto &scan = static_cast<TableGetLogicalOperator &>(source);
+    return scan.table() == table ? &scan : nullptr;
+  }
+  if (source.type() == LogicalOperatorType::JOIN) {
+    for (const auto &child : source.children()) {
+      if (auto *scan = find_scan(*child, table)) {
+        return scan;
+      }
+    }
+  }
+  return nullptr;
+}
+
+void push_comparison(unique_ptr<Expression> &expression, LogicalOperator &source)
+{
+  if (expression->type() != ExprType::COMPARISON) {
+    return;
+  }
+
+  const Table *table = nullptr;
+  function<RC(unique_ptr<Expression> &)> collect_table = [&](unique_ptr<Expression> &operand) {
+    if (operand->type() == ExprType::FIELD) {
+      const Table *field_table = static_cast<const FieldExpr &>(*operand).field().table();
+      if (table != nullptr && table != field_table) {
+        return RC::INVALID_ARGUMENT;
+      }
+      table = field_table;
+    }
+    return ExpressionIterator::iterate_child_expr(*operand, collect_table);
+  };
+  if (OB_FAIL(collect_table(expression)) || table == nullptr) {
+    return;
+  }
+  if (auto *scan = find_scan(source, table)) {
+    scan->predicates().push_back(std::move(expression));
+  }
+}
+
+}  // namespace
 
 RC PredicatePushdownRewriter::rewrite(unique_ptr<LogicalOperator> &oper, bool &change_made)
 {
-  RC rc = RC::SUCCESS;
-  if (oper->type() != LogicalOperatorType::PREDICATE) {
-    return rc;
+  if (oper->type() != LogicalOperatorType::PREDICATE || oper->children().size() != 1 ||
+      oper->expressions().size() != 1) {
+    return RC::SUCCESS;
   }
 
-  if (oper->children().size() != 1) {
-    return rc;
-  }
+  LogicalOperator &source = *oper->children().front();
+  auto &predicate = oper->expressions().front();
 
-  unique_ptr<LogicalOperator> &child_oper = oper->children().front();
-  if (child_oper->type() != LogicalOperatorType::TABLE_GET) {
-    return rc;
-  }
-
-  auto table_get_oper = static_cast<TableGetLogicalOperator *>(child_oper.get());
-
-  vector<unique_ptr<Expression>> &predicate_oper_exprs = oper->expressions();
-  if (predicate_oper_exprs.size() != 1) {
-    return rc;
-  }
-
-  unique_ptr<Expression>             &predicate_expr = predicate_oper_exprs.front();
-  vector<unique_ptr<Expression>> pushdown_exprs;
-  rc = get_exprs_can_pushdown(predicate_expr, pushdown_exprs);
-  if (rc != RC::SUCCESS) {
-    LOG_WARN("failed to get exprs can pushdown. rc=%s", strrc(rc));
-    return rc;
-  }
-
-  if (!predicate_expr || is_empty_predicate(predicate_expr)) {
-    // 所有的表达式都下推到了下层算子
-    // 这个predicate operator其实就可以不要了。但是这里没办法删除，弄一个空的表达式吧
-    LOG_TRACE("all expressions of predicate operator were pushdown to table get operator, then make a fake one");
-
-    Value value((bool)true);
-    predicate_expr = unique_ptr<Expression>(new ValueExpr(value));
-  }
-
-  if (!pushdown_exprs.empty()) {
-    change_made = true;
-    table_get_oper->set_predicates(std::move(pushdown_exprs));
-  }
-  return rc;
-}
-
-bool PredicatePushdownRewriter::is_empty_predicate(unique_ptr<Expression> &expr)
-{
-  bool bool_ret = false;
-  if (!expr) {
-    return true;
-  }
-
-  if (expr->type() == ExprType::CONJUNCTION) {
-    ConjunctionExpr *conjunction_expr = static_cast<ConjunctionExpr *>(expr.get());
-    if (conjunction_expr->children().empty()) {
-      bool_ret = true;
+  // Pushing down single-table WHERE conditions is safe through the inner
+  // and comma joins supported here. Keep outer joins as a barrier if added.
+  if (predicate->type() == ExprType::CONJUNCTION) {
+    auto &conjunction = static_cast<ConjunctionExpr &>(*predicate);
+    if (conjunction.conjunction_type() != ConjunctionExpr::Type::AND) {
+      return RC::SUCCESS;
     }
-  }
-
-  return bool_ret;
-}
-
-/**
- * 查看表达式是否可以直接下放到table get算子的filter
- * @param expr 是当前的表达式。如果可以下放给table get 算子，执行完成后expr就失效了
- * @param pushdown_exprs 当前所有要下放给table get 算子的filter。此函数执行多次，
- *                       pushdown_exprs 只会增加，不要做清理操作
- */
-RC PredicatePushdownRewriter::get_exprs_can_pushdown(
-    unique_ptr<Expression> &expr, vector<unique_ptr<Expression>> &pushdown_exprs)
-{
-  RC rc = RC::SUCCESS;
-  if (expr->type() == ExprType::CONJUNCTION) {
-    ConjunctionExpr *conjunction_expr = static_cast<ConjunctionExpr *>(expr.get());
-    // 或 操作的比较，太复杂，现在不考虑
-    if (conjunction_expr->conjunction_type() == ConjunctionExpr::Type::OR) {
-      LOG_WARN("unsupported or operation");
-      rc = RC::UNIMPLEMENTED;
-      return rc;
-    }
-
-    vector<unique_ptr<Expression>> &child_exprs = conjunction_expr->children();
-    for (auto iter = child_exprs.begin(); iter != child_exprs.end();) {
-      // 对每个子表达式，判断是否可以下放到table get 算子
-      // 如果可以的话，就从当前孩子节点中删除他
-      rc = get_exprs_can_pushdown(*iter, pushdown_exprs);
-      if (rc != RC::SUCCESS) {
-        LOG_WARN("failed to get pushdown expressions. rc=%s", strrc(rc));
-        return rc;
-      }
-
-      if (!*iter) {
-        iter = child_exprs.erase(iter);
+    auto &terms = conjunction.children();
+    for (auto term = terms.begin(); term != terms.end();) {
+      push_comparison(*term, source);
+      if (!*term) {
+        term = terms.erase(term);
+        change_made = true;
       } else {
-        ++iter;
+        ++term;
       }
     }
-  } else if (expr->type() == ExprType::COMPARISON) {
-    // 如果是比较操作，并且比较的左边或右边是表某个列值，那么就下推下去
-
-    pushdown_exprs.emplace_back(std::move(expr));
+    if (terms.empty()) {
+      predicate = make_unique<ValueExpr>(Value(true));
+      change_made = true;
+    }
+  } else {
+    push_comparison(predicate, source);
+    if (!predicate) {
+      predicate = make_unique<ValueExpr>(Value(true));
+      change_made = true;
+    }
   }
-  return rc;
+
+  return RC::SUCCESS;
 }

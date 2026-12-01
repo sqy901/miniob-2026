@@ -70,6 +70,9 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         GROUP
         ORDER
         ASC
+        INNER
+        JOIN
+        ON
         TABLE
         TABLES
         INDEX
@@ -138,7 +141,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
   vector<Value> *                            value_list;
   vector<ConditionSqlNode> *                 condition_list;
   vector<RelAttrSqlNode> *                   rel_attr_list;
-  vector<string> *                           relation_list;
+  vector<FromRelationSqlNode> *              relation_list;
   vector<string> *                           key_list;
   char *                                     cstring;
   vector<OrderByItem> *                      order_items;
@@ -171,7 +174,6 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <condition>           condition
 %type <value>               value
 %type <number>              number
-%type <cstring>             relation
 %type <comp>                comp_op null_test
 %type <flag>                nullability order_direction
 %type <order_items>         order_by order_list
@@ -582,6 +584,9 @@ expression:
     | '*' {
       $$ = new StarExpr();
     }
+    | ID DOT '*' {
+      $$ = new StarExpr($1);
+    }
     | value {
       $$ = new ValueExpr(*$1);
       $$->set_name(token_name(sql_string, &@$));
@@ -616,25 +621,25 @@ rel_attr:
     }
     ;
 
-relation:
+rel_list:
     ID {
+      $$ = new vector<FromRelationSqlNode>;
+      $$->push_back({$1, {}});
+    }
+    | rel_list COMMA ID {
       $$ = $1;
+      $$->push_back({$3, {}});
+    }
+    | rel_list inner_join ID ON condition_list {
+      $$ = $1;
+      $$->push_back({$3, std::move(*$5)});
+      delete $5;
     }
     ;
-rel_list:
-    relation {
-      $$ = new vector<string>();
-      $$->push_back($1);
-    }
-    | relation COMMA rel_list {
-      if ($3 != nullptr) {
-        $$ = $3;
-      } else {
-        $$ = new vector<string>;
-      }
 
-      $$->insert($$->begin(), $1);
-    }
+inner_join:
+    JOIN
+    | INNER JOIN
     ;
 
 where:
@@ -647,19 +652,15 @@ where:
     }
     ;
 condition_list:
-    /* empty */
-    {
-      $$ = nullptr;
-    }
-    | condition {
+    condition {
       $$ = new vector<ConditionSqlNode>;
-      $$->emplace_back(*$1);
+      $$->push_back(std::move(*$1));
       delete $1;
     }
-    | condition AND condition_list {
-      $$ = $3;
-      $$->emplace_back(*$1);
-      delete $1;
+    | condition_list AND condition {
+      $$ = $1;
+      $$->push_back(std::move(*$3));
+      delete $3;
     }
     ;
 condition:
