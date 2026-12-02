@@ -19,24 +19,41 @@ See the Mulan PSL v2 for more details. */
 
 using namespace std;
 
-InsertPhysicalOperator::InsertPhysicalOperator(Table *table, vector<Value> &&values)
+InsertPhysicalOperator::InsertPhysicalOperator(Table *table, vector<vector<Value> > &&values)
     : table_(table), values_(std::move(values))
 {}
 
 RC InsertPhysicalOperator::open(Trx *trx)
 {
-  Record record;
-  RC     rc = table_->make_record(static_cast<int>(values_.size()), values_.data(), record);
-  if (rc != RC::SUCCESS) {
-    LOG_WARN("failed to make record. rc=%s", strrc(rc));
-    return rc;
+  //stage 1: to Records
+  vector<Record> records;
+  records.reserve(values_.size());
+  for(const vector<Value> &row : values_) {
+    Record record;
+    RC rc = table_->make_record(static_cast<int>(row.size()), row.data(), record);
+    if(rc != RC::SUCCESS) {
+      LOG_WARN("failed to make record. rc=%s", strrc(rc));
+      return rc;
+    }
+    records.emplace_back(std::move(record));
   }
 
-  rc = trx->insert_record(table_, record);
-  if (rc != RC::SUCCESS) {
-    LOG_WARN("failed to insert record by transaction. rc=%s", strrc(rc));
+  //stage 2: try to insert
+  for(unsigned i=0;i<records.size();i++) {
+    RC rc = trx->insert_record(table_, records[i]);
+    if(rc != RC::SUCCESS) {
+      LOG_WARN("failed to insert record by transaction. rc=%s", strrc(rc));
+      for(int j=int(i)-1;j>=0;j--) {
+        RC rc2 = trx->delete_record(table_, records[j]);
+        if(rc2 != RC::SUCCESS) {
+          LOG_WARN("failed to rollback inserted record. rc=%s", strrc(rc2));
+        }
+      }
+      return rc;
+    }
   }
-  return rc;
+
+  return RC::SUCCESS;
 }
 
 RC InsertPhysicalOperator::next() { return RC::RECORD_EOF; }
