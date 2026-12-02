@@ -193,6 +193,10 @@ void Value::set_empty_string(int len)
 
 void Value::set_value(const Value &value)
 {
+  if (value.is_null()) {
+    set_null();
+    return;
+  }
   switch (value.attr_type_) {
     case AttrType::INTS: {
       set_int(value.get_int());
@@ -236,6 +240,9 @@ char *Value::data() const
 
 string Value::to_string() const
 {
+  if (is_null_) {
+    return "NULL";
+  }
   string res;
   RC     rc = DataType::type_instance(this->attr_type_)->to_string(*this, res);
   if (OB_FAIL(rc)) {
@@ -249,6 +256,7 @@ int Value::compare(const Value &other) const { return DataType::type_instance(th
 
 int Value::get_int() const
 {
+  if (is_null_) { return 0; }
   switch (attr_type_) {
     case AttrType::CHARS: {
       try {
@@ -277,6 +285,7 @@ int Value::get_int() const
 
 float Value::get_float() const
 {
+  if (is_null_) { return 0.0; }
   switch (attr_type_) {
     case AttrType::CHARS: {
       try {
@@ -313,6 +322,7 @@ string_t Value::get_string_t() const
 
 bool Value::get_boolean() const
 {
+  if (is_null_) { return false; }
   switch (attr_type_) {
     case AttrType::CHARS: {
       try {

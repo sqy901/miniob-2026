@@ -79,6 +79,10 @@ CastExpr::~CastExpr() {}
 
 RC CastExpr::cast(const Value &value, Value &cast_value) const
 {
+  if (value.is_null()) {
+    cast_value.set_null();
+    return RC::SUCCESS;
+  }
   RC rc = RC::SUCCESS;
   if (this->value_type() == value.attr_type()) {
     cast_value = value;
@@ -141,6 +145,10 @@ ComparisonExpr::~ComparisonExpr() {}
 
 RC ComparisonExpr::compare_value(const Value &left, const Value &right, bool &result) const
 {
+  if (left.is_null() || right.is_null()) {
+    result = false;
+    return RC::SUCCESS;
+  }
   RC  rc         = RC::SUCCESS;
   int cmp_result = left.compare(right);
   result         = false;
@@ -337,8 +345,9 @@ bool ArithmeticExpr::equal(const Expression &other) const
     return false;
   }
   auto &other_arith_expr = static_cast<const ArithmeticExpr &>(other);
-  return arithmetic_type_ == other_arith_expr.arithmetic_type() && left_->equal(*other_arith_expr.left_) &&
-         right_->equal(*other_arith_expr.right_);
+  bool right_equal = (right_ == nullptr && other_arith_expr.right_ == nullptr) ||
+                   (right_ != nullptr && other_arith_expr.right_ != nullptr && right_->equal(*other_arith_expr.right_));
+  return arithmetic_type_ == other_arith_expr.arithmetic_type() && left_->equal(*other_arith_expr.left_) && right_equal;
 }
 AttrType ArithmeticExpr::value_type() const
 {
@@ -358,7 +367,10 @@ AttrType ArithmeticExpr::value_type() const
 RC ArithmeticExpr::calc_value(const Value &left_value, const Value &right_value, Value &value) const
 {
   RC rc = RC::SUCCESS;
-
+  if (left_value.is_null() || (right_ && right_value.is_null())) {
+    value.set_null();
+    return RC::SUCCESS;
+  }
   const AttrType target_type = value_type();
   value.set_type(target_type);
 
@@ -471,10 +483,12 @@ RC ArithmeticExpr::get_value(const Tuple &tuple, Value &value) const
     LOG_WARN("failed to get value of left expression. rc=%s", strrc(rc));
     return rc;
   }
-  rc = right_->get_value(tuple, right_value);
-  if (rc != RC::SUCCESS) {
-    LOG_WARN("failed to get value of right expression. rc=%s", strrc(rc));
-    return rc;
+  if(right_) {
+    rc = right_->get_value(tuple, right_value);
+    if (rc != RC::SUCCESS) {
+      LOG_WARN("failed to get value of right expression. rc=%s", strrc(rc));
+      return rc;
+    }
   }
   return calc_value(left_value, right_value, value);
 }

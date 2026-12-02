@@ -46,23 +46,22 @@ struct FilterObj
 class FilterUnit
 {
 public:
-  FilterUnit() = default;
-  ~FilterUnit() {}
+  FilterUnit()  = default;
+  ~FilterUnit() = default;
 
   void set_comp(CompOp comp) { comp_ = comp; }
-
   CompOp comp() const { return comp_; }
 
-  void set_left(const FilterObj &obj) { left_ = obj; }
-  void set_right(const FilterObj &obj) { right_ = obj; }
+  void set_left(unique_ptr<Expression> expr) { left_ = std::move(expr); }
+  void set_right(unique_ptr<Expression> expr) { right_ = std::move(expr); }
 
-  const FilterObj &left() const { return left_; }
-  const FilterObj &right() const { return right_; }
+  unique_ptr<Expression> &left() { return left_; }
+  unique_ptr<Expression> &right() { return right_; }
 
 private:
-  CompOp    comp_ = NO_OP;
-  FilterObj left_;
-  FilterObj right_;
+  CompOp                 comp_ = NO_OP;
+  unique_ptr<Expression> left_;
+  unique_ptr<Expression> right_;
 };
 
 /**
@@ -76,14 +75,14 @@ public:
   virtual ~FilterStmt();
 
 public:
-  const vector<FilterUnit *> &filter_units() const { return filter_units_; }
+  vector<FilterUnit *> &filter_units() { return filter_units_; }
 
 public:
   static RC create(Db *db, Table *default_table, unordered_map<string, Table *> *tables,
-      const ConditionSqlNode *conditions, int condition_num, FilterStmt *&stmt);
+      ConditionSqlNode *conditions, int condition_num, FilterStmt *&stmt);
 
   static RC create_filter_unit(Db *db, Table *default_table, unordered_map<string, Table *> *tables,
-      const ConditionSqlNode &condition, FilterUnit *&filter_unit);
+      ConditionSqlNode &condition, FilterUnit *&filter_unit);
 
 private:
   vector<FilterUnit *> filter_units_;  // 默认当前都是AND关系
