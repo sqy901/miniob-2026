@@ -176,6 +176,34 @@ RC Db::create_table(const char *table_name, span<const AttrInfoSqlNode> attribut
   return RC::SUCCESS;
 }
 
+RC Db::drop_table(const char *table_name) {
+  auto iter = opened_tables_.find(table_name);
+  if (iter == opened_tables_.end()) {
+    return RC::SCHEMA_TABLE_NOT_EXIST;
+  }
+  Table *table = iter->second;
+
+  vector<string> index_files;
+  const TableMeta &meta = table->table_meta();
+  for(int i=0;i<meta.index_num();i++) {
+    index_files.push_back(table_index_file(path_.c_str(), table_name, 
+      meta.index(i)->name()));
+    
+  }
+
+  opened_tables_.erase(iter);
+  delete table;
+  error_code ec;
+  filesystem::remove(table_meta_file(path_.c_str(), table_name), ec);
+  filesystem::remove(table_data_file(path_.c_str(), table_name), ec);
+  for (const string &idx_file : index_files) {
+    filesystem::remove(idx_file, ec);
+  }
+  filesystem::remove(table_lob_file(path_.c_str(), table_name), ec);
+
+  return RC::SUCCESS;
+}
+
 Table *Db::find_table(const char *table_name) const
 {
   unordered_map<string, Table *>::const_iterator iter = opened_tables_.find(table_name);
