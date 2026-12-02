@@ -18,6 +18,7 @@ See the Mulan PSL v2 for more details. */
 #include "common/sys/rc.h"
 #include "storage/db/db.h"
 #include "storage/table/table.h"
+#include "sql/parser/expression_binder.h"
 
 FilterStmt::~FilterStmt()
 {
@@ -28,7 +29,7 @@ FilterStmt::~FilterStmt()
 }
 
 RC FilterStmt::create(Db *db, Table *default_table, unordered_map<string, Table *> *tables,
-    const ConditionSqlNode *conditions, int condition_num, FilterStmt *&stmt)
+    ConditionSqlNode *conditions, int condition_num, FilterStmt *&stmt)
 {
   RC rc = RC::SUCCESS;
   stmt  = nullptr;
@@ -79,7 +80,7 @@ RC get_table_and_field(Db *db, Table *default_table, unordered_map<string, Table
 }
 
 RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<string, Table *> *tables,
-    const ConditionSqlNode &condition, FilterUnit *&filter_unit)
+    ConditionSqlNode &condition, FilterUnit *&filter_unit)
 {
   RC rc = RC::SUCCESS;
 
@@ -89,44 +90,40 @@ RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<st
     return RC::INVALID_ARGUMENT;
   }
 
+  BinderContext binder_context;
+  if (tables != nullptr && !tables->empty()) {
+    for (const auto &pair : *tables) {
+      binder_context.add_table(pair.second);
+    }
+  } else if (default_table != nullptr) {
+    binder_context.add_table(default_table);
+  }
+
+  ExpressionBinder binder(binder_context);
+
+  vector<unique_ptr<Expression>> bound_left;
+  rc = binder.bind_expression(condition.left_expr, bound_left);
+  if (OB_FAIL(rc)) {
+    LOG_WARN("failed to bind left expression in filter");
+    return rc;
+  }
+  if (bound_left.size() != 1) {
+    return RC::INVALID_ARGUMENT;
+  }
+
+  vector<unique_ptr<Expression>> bound_right;
+  rc = binder.bind_expression(condition.right_expr, bound_right);
+  if (OB_FAIL(rc)) {
+    LOG_WARN("failed to bind right expression in filter");
+    return rc;
+  }
+  if (bound_right.size() != 1) {
+    return RC::INVALID_ARGUMENT;
+  }
+
   filter_unit = new FilterUnit;
-
-  if (condition.left_is_attr) {
-    Table           *table = nullptr;
-    const FieldMeta *field = nullptr;
-    rc                     = get_table_and_field(db, default_table, tables, condition.left_attr, table, field);
-    if (rc != RC::SUCCESS) {
-      LOG_WARN("cannot find attr");
-      return rc;
-    }
-    FilterObj filter_obj;
-    filter_obj.init_attr(Field(table, field));
-    filter_unit->set_left(filter_obj);
-  } else {
-    FilterObj filter_obj;
-    filter_obj.init_value(condition.left_value);
-    filter_unit->set_left(filter_obj);
-  }
-
-  if (condition.right_is_attr) {
-    Table           *table = nullptr;
-    const FieldMeta *field = nullptr;
-    rc                     = get_table_and_field(db, default_table, tables, condition.right_attr, table, field);
-    if (rc != RC::SUCCESS) {
-      LOG_WARN("cannot find attr");
-      return rc;
-    }
-    FilterObj filter_obj;
-    filter_obj.init_attr(Field(table, field));
-    filter_unit->set_right(filter_obj);
-  } else {
-    FilterObj filter_obj;
-    filter_obj.init_value(condition.right_value);
-    filter_unit->set_right(filter_obj);
-  }
-
   filter_unit->set_comp(comp);
-
-  // 检查两个类型是否能够比较
-  return rc;
+  filter_unit->set_left(std::move(bound_left[0]));
+  filter_unit->set_right(std::move(bound_right[0]));
+  return RC::SUCCESS;
 }
