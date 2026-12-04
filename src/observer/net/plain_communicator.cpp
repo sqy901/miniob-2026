@@ -98,7 +98,8 @@ RC PlainCommunicator::write_state(SessionEvent *event, bool &need_disconnect)
   const int     buf_size     = 2048;
   char         *buf          = new char[buf_size];
   const string &state_string = sql_result->state_string();
-  if (state_string.empty()) {
+  // The training client expects the same FAILURE token for parse errors.
+  if (state_string.empty() || sql_result->return_code() == RC::SQL_SYNTAX) {
     const char *result = RC::SUCCESS == sql_result->return_code() ? "SUCCESS" : "FAILURE";
     snprintf(buf, buf_size, "%s\n", result);
   } else {
