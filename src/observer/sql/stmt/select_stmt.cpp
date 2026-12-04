@@ -13,6 +13,7 @@ See the Mulan PSL v2 for more details. */
 //
 
 #include "sql/stmt/select_stmt.h"
+#include "sql/expr/expression_iterator.h"
 #include "common/lang/string.h"
 #include "common/log/log.h"
 #include "sql/stmt/filter_stmt.h"
@@ -40,25 +41,40 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
 
   BinderContext binder_context;
 
-  // collect tables in `from` statement
-  vector<Table *>                tables;
+  vector<Table *> tables;
+  vector<unique_ptr<FilterStmt>> join_filters;
   unordered_map<string, Table *> table_map;
-  for (size_t i = 0; i < select_sql.relations.size(); i++) {
-    const char *table_name = select_sql.relations[i].c_str();
-    if (nullptr == table_name) {
-      LOG_WARN("invalid argument. relation name is null. index=%d", i);
+  unordered_map<string, Table *> join_scope;
+
+  for (FromRelationSqlNode &relation : select_sql.relations) {
+    Table *table = db->find_table(relation.name.c_str());
+    if (table == nullptr) {
+      LOG_WARN("no such table. db=%s, table_name=%s", db->name(), relation.name.c_str());
+      return RC::SCHEMA_TABLE_NOT_EXIST;
+    }
+    if (!table_map.emplace(relation.name, table).second) {
+      LOG_WARN("duplicate table in FROM: %s", relation.name.c_str());
       return RC::INVALID_ARGUMENT;
     }
 
-    Table *table = db->find_table(table_name);
-    if (nullptr == table) {
-      LOG_WARN("no such table. db=%s, table_name=%s", db->name(), table_name);
-      return RC::SCHEMA_TABLE_NOT_EXIST;
+    if (relation.on.empty()) {
+      // A comma starts a new chain. Its left-hand tables are visible to
+      // WHERE and SELECT, but not in the new chain's ON clauses.
+      join_scope.clear();
+    }
+    join_scope.emplace(relation.name, table);
+    FilterStmt *filter = nullptr;
+    if (!relation.on.empty()) {
+      RC rc = FilterStmt::create(db, nullptr, &join_scope, relation.on.data(),
+          static_cast<int>(relation.on.size()), filter);
+      if (OB_FAIL(rc)) {
+        return rc;
+      }
     }
 
     binder_context.add_table(table);
     tables.push_back(table);
-    table_map.insert({table_name, table});
+    join_filters.emplace_back(filter);
   }
 
   // collect query fields in `select` statement
@@ -73,13 +89,49 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
     }
   }
 
+  function<RC(unique_ptr<Expression> &)> validate_group_key = [&](unique_ptr<Expression> &expression) {
+    if (expression->type() == ExprType::AGGREGATION) {
+      return RC::INVALID_ARGUMENT;
+    }
+    return ExpressionIterator::iterate_child_expr(*expression, validate_group_key);
+  };
+
   vector<unique_ptr<Expression>> group_by_expressions;
   for (unique_ptr<Expression> &expression : select_sql.group_by) {
+    if (expression->type() == ExprType::STAR) {
+      return RC::INVALID_ARGUMENT;
+    }
+    const size_t previous_size = group_by_expressions.size();
     RC rc = expression_binder.bind_expression(expression, group_by_expressions);
     if (OB_FAIL(rc)) {
       LOG_INFO("bind expression failed. rc=%s", strrc(rc));
       return rc;
     }
+    if (group_by_expressions.size() != previous_size + 1) {
+      return RC::INVALID_ARGUMENT;
+    }
+    rc = validate_group_key(group_by_expressions.back());
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+  }
+
+  vector<OrderByItem> order_by;
+  for (OrderByItem &item : select_sql.order_by) {
+    if (item.expression->type() == ExprType::STAR ||
+        (item.expression->type() == ExprType::VALUE && is_numerical_type(item.expression->value_type()))) {
+      return RC::INVALID_ARGUMENT;
+    }
+
+    vector<unique_ptr<Expression>> bound_key;
+    RC rc = expression_binder.bind_expression(item.expression, bound_key);
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+    if (bound_key.size() != 1) {
+      return RC::INVALID_ARGUMENT;
+    }
+    order_by.push_back({std::move(bound_key.front()), item.ascending});
   }
 
   Table *default_table = nullptr;
@@ -104,9 +156,11 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
   SelectStmt *select_stmt = new SelectStmt();
 
   select_stmt->tables_.swap(tables);
+  select_stmt->join_filters_ = std::move(join_filters);
   select_stmt->query_expressions_.swap(bound_expressions);
   select_stmt->filter_stmt_ = filter_stmt;
   select_stmt->group_by_.swap(group_by_expressions);
+  select_stmt->order_by_ = std::move(order_by);
   stmt                      = select_stmt;
   return RC::SUCCESS;
 }

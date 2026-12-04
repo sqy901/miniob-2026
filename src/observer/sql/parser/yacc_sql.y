@@ -68,6 +68,10 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         CREATE
         DROP
         GROUP
+        ORDER
+        ASC
+        INNER
+        JOIN
         TABLE
         TABLES
         INDEX
@@ -89,6 +93,10 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         STRING_T
         FLOAT_T
         VECTOR_T
+        NULL_T
+        NULLABLE
+        NOT
+        IS
         HELP
         EXIT
         DOT //QUOTE
@@ -133,9 +141,11 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
   vector<vector<Value> > *                   value_lists;
   vector<ConditionSqlNode> *                 condition_list;
   vector<RelAttrSqlNode> *                   rel_attr_list;
-  vector<string> *                           relation_list;
+  vector<FromRelationSqlNode> *              relation_list;
   vector<string> *                           key_list;
   char *                                     cstring;
+  vector<OrderByItem> *                      order_items;
+  bool                                       flag;
   int                                        number;
   float                                      floats;
 }
@@ -152,6 +162,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 // %destructor { delete $$; } <rel_attr_list>
 %destructor { delete $$; } <relation_list>
 %destructor { delete $$; } <key_list>
+%destructor { delete $$; } <order_items>
 
 %token <number> NUMBER
 %token <floats> FLOAT
@@ -165,8 +176,9 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <value>               value
 %type <value>               signed_value
 %type <number>              number
-%type <cstring>             relation
-%type <comp>                comp_op
+%type <comp>                comp_op null_test
+%type <flag>                nullability order_direction
+%type <order_items>         order_by order_list
 %type <rel_attr>            rel_attr
 %type <attr_infos>          attr_def_list
 %type <attr_info>           attr_def
@@ -362,20 +374,28 @@ attr_def_list:
     ;
     
 attr_def:
-    ID type LBRACE number RBRACE 
+    ID type LBRACE number RBRACE nullability
     {
       $$ = new AttrInfoSqlNode;
       $$->type = (AttrType)$2;
       $$->name = $1;
       $$->length = $4;
+      $$->nullable = $6;
     }
-    | ID type
+    | ID type nullability
     {
       $$ = new AttrInfoSqlNode;
       $$->type = (AttrType)$2;
       $$->name = $1;
       $$->length = 4;
+      $$->nullable = $3;
     }
+    ;
+nullability:
+    /* empty */ { $$ = false; }
+    | NOT NULL_T { $$ = false; }
+    | NULL_T { $$ = true; }
+    | NULLABLE { $$ = true; }
     ;
 number:
     NUMBER {$$ = $1;}
@@ -460,6 +480,11 @@ value:
       $$ = new Value((float)$1);
       @$ = @1;
     }
+    | NULL_T {
+      $$ = new Value;
+      $$->set_null();
+      @$ = @1;
+    }
     |SSS {
       char *tmp = common::substr($1,1,strlen($1)-2);
       $$ = new Value(tmp);
@@ -515,7 +540,7 @@ update_stmt:      /*  update 语句的语法解析树*/
     }
     ;
 select_stmt:        /*  select 语句的语法解析树*/
-    SELECT expression_list FROM rel_list where group_by
+    SELECT expression_list FROM rel_list where group_by order_by
     {
       $$ = new ParsedSqlNode(SCF_SELECT);
       if ($2 != nullptr) {
@@ -536,6 +561,10 @@ select_stmt:        /*  select 语句的语法解析树*/
       if ($6 != nullptr) {
         $$->selection.group_by.swap(*$6);
         delete $6;
+      }
+      if ($7 != nullptr) {
+        $$->selection.order_by.swap(*$7);
+        delete $7;
       }
     }
     ;
@@ -587,6 +616,9 @@ expression:
     | '*' {
       $$ = new StarExpr();
     }
+    | ID DOT '*' {
+      $$ = new StarExpr($1);
+    }
     | value {
       $$ = new ValueExpr(*$1);
       $$->set_name(token_name(sql_string, &@$));
@@ -621,25 +653,25 @@ rel_attr:
     }
     ;
 
-relation:
+rel_list:
     ID {
+      $$ = new vector<FromRelationSqlNode>;
+      $$->push_back({$1, {}});
+    }
+    | rel_list COMMA ID {
       $$ = $1;
+      $$->push_back({$3, {}});
+    }
+    | rel_list inner_join ID ON condition_list {
+      $$ = $1;
+      $$->push_back({$3, std::move(*$5)});
+      delete $5;
     }
     ;
-rel_list:
-    relation {
-      $$ = new vector<string>();
-      $$->push_back($1);
-    }
-    | relation COMMA rel_list {
-      if ($3 != nullptr) {
-        $$ = $3;
-      } else {
-        $$ = new vector<string>;
-      }
 
-      $$->insert($$->begin(), $1);
-    }
+inner_join:
+    JOIN
+    | INNER JOIN
     ;
 
 where:
@@ -652,19 +684,15 @@ where:
     }
     ;
 condition_list:
-    /* empty */
-    {
-      $$ = nullptr;
-    }
-    | condition {
+    condition {
       $$ = new vector<ConditionSqlNode>;
-      $$->emplace_back(std::move(*$1));
+      $$->push_back(std::move(*$1));
       delete $1;
     }
-    | condition AND condition_list {
-      $$ = $3;
-      $$->emplace_back(std::move(*$1));
-      delete $1;
+    | condition_list AND condition {
+      $$ = $1;
+      $$->push_back(std::move(*$3));
+      delete $3;
     }
     ;
 condition:
@@ -675,6 +703,20 @@ condition:
       $$->right_expr.reset($3);
       $$->comp = $2;
     }
+    | expression null_test
+    {
+      Value null_val;
+      null_val.set_null();
+      $$ = new ConditionSqlNode;
+      $$->left_expr.reset($1);
+      $$->right_expr = make_unique<ValueExpr>(null_val);
+      $$->comp = $2;
+    }
+    ;
+
+null_test:
+    IS NULL_T { $$ = IS_NULL; }
+    | IS NOT NULL_T { $$ = IS_NOT_NULL; }
     ;
 
 comp_op:
@@ -762,6 +804,30 @@ set_variable_stmt:
 opt_semicolon: /*empty*/
     | SEMICOLON
     ;
+order_by:
+    /* empty */ { $$ = nullptr; }
+    | ORDER BY order_list { $$ = $3; }
+    ;
+
+order_list:
+    expression order_direction
+    {
+      $$ = new vector<OrderByItem>;
+      $$->push_back({unique_ptr<Expression>($1), $2});
+    }
+    | order_list COMMA expression order_direction
+    {
+      $$ = $1;
+      $$->push_back({unique_ptr<Expression>($3), $4});
+    }
+    ;
+
+order_direction:
+    /* empty */ { $$ = true; }
+    | ASC { $$ = true; }
+    | DESC { $$ = false; }
+    ;
+
 %%
 //_____________________________________________________________________
 extern void scan_string(const char *str, yyscan_t scanner);

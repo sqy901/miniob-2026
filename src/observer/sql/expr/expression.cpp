@@ -56,7 +56,8 @@ bool ValueExpr::equal(const Expression &other) const
     return false;
   }
   const auto &other_value_expr = static_cast<const ValueExpr &>(other);
-  return value_.compare(other_value_expr.get_value()) == 0;
+  const Value &other_value = other_value_expr.get_value();
+  return value_.attr_type() == other_value.attr_type() && value_.compare_for_ordering(other_value) == 0;
 }
 
 RC ValueExpr::get_value(const Tuple &tuple, Value &value) const
@@ -79,12 +80,8 @@ CastExpr::~CastExpr() {}
 
 RC CastExpr::cast(const Value &value, Value &cast_value) const
 {
-  if (value.is_null()) {
-    cast_value.set_null();
-    return RC::SUCCESS;
-  }
   RC rc = RC::SUCCESS;
-  if (this->value_type() == value.attr_type()) {
+  if (value.is_null() || this->value_type() == value.attr_type()) {
     cast_value = value;
     return rc;
   }
@@ -145,13 +142,18 @@ ComparisonExpr::~ComparisonExpr() {}
 
 RC ComparisonExpr::compare_value(const Value &left, const Value &right, bool &result) const
 {
+  if (comp_ == IS_NULL || comp_ == IS_NOT_NULL) {
+    result = comp_ == IS_NULL ? left.is_null() : !left.is_null();
+    return RC::SUCCESS;
+  }
+  // SQL comparison with NULL never qualifies a row in WHERE or INNER JOIN ON.
   if (left.is_null() || right.is_null()) {
     result = false;
     return RC::SUCCESS;
   }
-  RC  rc         = RC::SUCCESS;
-  int cmp_result = left.compare(right);
-  result         = false;
+  RC        rc         = RC::SUCCESS;
+  const int cmp_result = left.compare(right);
+  result = false;
   switch (comp_) {
     case EQUAL_TO: {
       result = (0 == cmp_result);
@@ -345,9 +347,10 @@ bool ArithmeticExpr::equal(const Expression &other) const
     return false;
   }
   auto &other_arith_expr = static_cast<const ArithmeticExpr &>(other);
-  bool right_equal = (right_ == nullptr && other_arith_expr.right_ == nullptr) ||
-                   (right_ != nullptr && other_arith_expr.right_ != nullptr && right_->equal(*other_arith_expr.right_));
-  return arithmetic_type_ == other_arith_expr.arithmetic_type() && left_->equal(*other_arith_expr.left_) && right_equal;
+  if (arithmetic_type_ != other_arith_expr.arithmetic_type() || !left_->equal(*other_arith_expr.left_)) {
+    return false;
+  }
+  return right_ ? other_arith_expr.right_ && right_->equal(*other_arith_expr.right_) : !other_arith_expr.right_;
 }
 AttrType ArithmeticExpr::value_type() const
 {
@@ -483,9 +486,9 @@ RC ArithmeticExpr::get_value(const Tuple &tuple, Value &value) const
     LOG_WARN("failed to get value of left expression. rc=%s", strrc(rc));
     return rc;
   }
-  if(right_) {
+  if (right_) {
     rc = right_->get_value(tuple, right_value);
-    if (rc != RC::SUCCESS) {
+    if (OB_FAIL(rc)) {
       LOG_WARN("failed to get value of right expression. rc=%s", strrc(rc));
       return rc;
     }
@@ -605,18 +608,14 @@ bool AggregateExpr::equal(const Expression &other) const
 
 unique_ptr<Aggregator> AggregateExpr::create_aggregator() const
 {
-  unique_ptr<Aggregator> aggregator;
   switch (aggregate_type_) {
-    case Type::SUM: {
-      aggregator = make_unique<SumAggregator>();
-      break;
-    }
-    default: {
-      ASSERT(false, "unsupported aggregate type");
-      break;
-    }
+    case Type::COUNT: return make_unique<CountAggregator>();
+    case Type::SUM:   return make_unique<SumAggregator>();
+    case Type::AVG:   return make_unique<AvgAggregator>();
+    case Type::MIN:   return make_unique<ExtremumAggregator>(true);
+    case Type::MAX:   return make_unique<ExtremumAggregator>(false);
   }
-  return aggregator;
+  return nullptr;
 }
 
 RC AggregateExpr::get_value(const Tuple &tuple, Value &value) const

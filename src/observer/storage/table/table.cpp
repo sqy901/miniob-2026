@@ -64,6 +64,13 @@ RC Table::create(Db *db, int32_t table_id, const char *path, const char *name, c
 
   RC rc = RC::SUCCESS;
 
+  // Validate the record layout before creating a metadata file.
+  const vector<FieldMeta> *trx_fields = db->trx_kit().trx_fields();
+  if ((rc = table_meta_.init(table_id, name, trx_fields, attributes, primary_keys, storage_format, storage_engine)) != RC::SUCCESS) {
+    LOG_ERROR("Failed to init table meta. name:%s, ret:%d", name, rc);
+    return rc;
+  }
+
   // 使用 table_name.table记录一个表的元数据
   // 判断表文件是否已经存在
   int fd = ::open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
@@ -77,13 +84,6 @@ RC Table::create(Db *db, int32_t table_id, const char *path, const char *name, c
   }
 
   close(fd);
-
-  // 创建文件
-  const vector<FieldMeta> *trx_fields = db->trx_kit().trx_fields();
-  if ((rc = table_meta_.init(table_id, name, trx_fields, attributes, primary_keys, storage_format, storage_engine)) != RC::SUCCESS) {
-    LOG_ERROR("Failed to init table meta. name:%s, ret:%d", name, rc);
-    return rc;  // delete table file
-  }
 
   fstream fs;
   fs.open(path, ios_base::out | ios_base::binary);
@@ -222,13 +222,15 @@ RC Table::make_record(int value_num, const Value *values, Record &record)
   const int normal_field_start_index = table_meta_.sys_field_num();
   // 复制所有字段的值
   int   record_size = table_meta_.record_size();
-  char *record_data = (char *)malloc(record_size);
-  memset(record_data, 0, record_size);
+  char *record_data = static_cast<char *>(calloc(1, record_size));
+  if (record_data == nullptr) {
+    return RC::NOMEM;
+  }
 
   for (int i = 0; i < value_num && OB_SUCC(rc); i++) {
     const FieldMeta *field = table_meta_.field(i + normal_field_start_index);
     const Value &    value = values[i];
-    if (field->type() != value.attr_type()) {
+    if (!value.is_null() && field->type() != value.attr_type()) {
       Value real_value;
       rc = Value::cast_to(value, field->type(), real_value);
       if (OB_FAIL(rc)) {
@@ -253,6 +255,19 @@ RC Table::make_record(int value_num, const Value *values, Record &record)
 
 RC Table::set_value_to_record(char *record_data, const Value &value, const FieldMeta *field)
 {
+  // UPDATE integration: call this after casting non-NULL input to field->type().
+  // Reuse the old record (including every other column's bit), validate before
+  // replacing it, and update indexes with the old and new row images.
+  if (value.is_null()) {
+    if (!field->nullable()) {
+      return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+    }
+    table_meta_.set_field_null(record_data, *field, true);
+    return RC::SUCCESS;
+  }
+  table_meta_.set_field_null(record_data, *field, false);
+  // DATE integration: a non-NULL date follows the team's typed Value payload
+  // and its FieldMeta length. The bitmap stores no type-specific encoding.
   size_t       copy_len = field->len();
   const size_t data_len = value.length();
   if (field->type() == AttrType::CHARS) {

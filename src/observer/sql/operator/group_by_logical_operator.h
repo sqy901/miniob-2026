@@ -26,6 +26,8 @@ public:
   LogicalOperatorType type() const override { return LogicalOperatorType::GROUP_BY; }
   OpType              get_op_type() const override { return OpType::LOGICALGROUPBY; }
 
+  bool supports_chunk() const override;
+
   auto &group_by_expressions() { return group_by_expressions_; }
   auto &aggregate_expressions() { return aggregate_expressions_; }
 

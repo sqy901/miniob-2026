@@ -51,6 +51,8 @@ public:
 
   unique_ptr<LogicalProperty> find_log_prop(const vector<LogicalProperty *> &log_props) override;
 
+  bool supports_chunk() const override;
+
   Table        *table() const { return table_; }
   ReadWriteMode read_write_mode() const { return mode_; }
 

@@ -22,6 +22,7 @@ See the Mulan PSL v2 for more details. */
 #include "sql/operator/insert_logical_operator.h"
 #include "sql/operator/join_logical_operator.h"
 #include "sql/operator/logical_operator.h"
+#include "sql/operator/order_by_logical_operator.h"
 #include "sql/operator/predicate_logical_operator.h"
 #include "sql/operator/project_logical_operator.h"
 #include "sql/operator/table_get_logical_operator.h"
@@ -100,20 +101,43 @@ RC LogicalPlanGenerator::create_plan(SelectStmt *select_stmt, unique_ptr<Logical
     return rc;
   }
 
-  const vector<Table *> &tables = select_stmt->tables();
-  for (Table *table : tables) {
-
-    unique_ptr<LogicalOperator> table_get_oper(new TableGetLogicalOperator(table, ReadWriteMode::READ_ONLY));
+  // Each explicit INNER JOIN chain is left-deep; commas combine complete chains.
+  auto append_chain = [&table_oper](unique_ptr<LogicalOperator> chain) {
     if (table_oper == nullptr) {
-      table_oper = std::move(table_get_oper);
+      table_oper = std::move(chain);
     } else {
-      JoinLogicalOperator *join_oper = new JoinLogicalOperator;
-      join_oper->add_child(std::move(table_oper));
-      join_oper->add_child(std::move(table_get_oper));
-      table_oper = unique_ptr<LogicalOperator>(join_oper);
+      auto cross = make_unique<JoinLogicalOperator>();
+      cross->add_child(std::move(table_oper));
+      cross->add_child(std::move(chain));
+      table_oper = std::move(cross);
+    }
+  };
+
+  unique_ptr<LogicalOperator> chain;
+  const auto &tables = select_stmt->tables();
+  const auto &join_filters = select_stmt->join_filters();
+  for (size_t i = 0; i < tables.size(); ++i) {
+    auto scan = make_unique<TableGetLogicalOperator>(tables[i], ReadWriteMode::READ_ONLY);
+    const auto &on = join_filters[i];
+    if (on == nullptr) {
+      if (chain != nullptr) {
+        append_chain(std::move(chain));
+      }
+      chain = std::move(scan);
+    } else {
+      auto join = make_unique<JoinLogicalOperator>();
+      rc = create_comparisons(*on, join->get_join_predicates());
+      if (OB_FAIL(rc)) {
+        return rc;
+      }
+      join->add_child(std::move(chain));
+      join->add_child(std::move(scan));
+      chain = std::move(join);
     }
   }
-
+  if (chain != nullptr) {
+    append_chain(std::move(chain));
+  }
 
   if (predicate_oper) {
     if (*last_oper) {
@@ -138,6 +162,14 @@ RC LogicalPlanGenerator::create_plan(SelectStmt *select_stmt, unique_ptr<Logical
     last_oper = &group_by_oper;
   }
 
+  // Sort before projection so a key may refer to a column absent from SELECT.
+  unique_ptr<LogicalOperator> order_oper;
+  if (!select_stmt->order_by().empty()) {
+    order_oper = make_unique<OrderByLogicalOperator>(std::move(select_stmt->order_by()));
+    order_oper->add_child(std::move(*last_oper));
+    last_oper = &order_oper;
+  }
+
   unique_ptr<LogicalOperator> project_oper = make_unique<ProjectLogicalOperator>(std::move(select_stmt->query_expressions()));
   if (*last_oper) {
     project_oper->add_child(std::move(*last_oper));
@@ -151,13 +183,33 @@ RC LogicalPlanGenerator::create_plan(SelectStmt *select_stmt, unique_ptr<Logical
 
 RC LogicalPlanGenerator::create_plan(FilterStmt *filter_stmt, unique_ptr<LogicalOperator> &logical_operator)
 {
-  RC                                  rc = RC::SUCCESS;
-  vector<unique_ptr<Expression>> cmp_exprs;
-  vector<FilterUnit *>    &filter_units = filter_stmt->filter_units();
-  for (FilterUnit *filter_unit : filter_units) {
+  if (filter_stmt == nullptr) {
+    return RC::SUCCESS;
+  }
+  vector<unique_ptr<Expression>> comparisons;
+  RC rc = create_comparisons(*filter_stmt, comparisons);
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+
+  if (!comparisons.empty()) {
+    auto predicate = make_unique<ConjunctionExpr>(ConjunctionExpr::Type::AND, comparisons);
+    logical_operator = make_unique<PredicateLogicalOperator>(std::move(predicate));
+  }
+  return RC::SUCCESS;
+}
+
+RC LogicalPlanGenerator::create_comparisons(FilterStmt &filter, vector<unique_ptr<Expression>> &comparisons)
+{
+  RC rc = RC::SUCCESS;
+  for (FilterUnit *filter_unit : filter.filter_units()) {
     unique_ptr<Expression> left  = std::move(filter_unit->left());
     unique_ptr<Expression> right = std::move(filter_unit->right());
-    if (left->value_type() != right->value_type()) {
+
+    // NULL comparisons have a defined predicate result without changing the
+    // SQL types of either operand, including future DATE columns.
+    if (left->value_type() != right->value_type() &&
+        left->value_type() != AttrType::NULLS && right->value_type() != AttrType::NULLS) {
       auto left_to_right_cost = implicit_cast_cost(left->value_type(), right->value_type());
       auto right_to_left_cost = implicit_cast_cost(right->value_type(), left->value_type());
       if (left_to_right_cost <= right_to_left_cost && left_to_right_cost != INT32_MAX) {
@@ -196,18 +248,9 @@ RC LogicalPlanGenerator::create_plan(FilterStmt *filter_stmt, unique_ptr<Logical
       }
     }
 
-    ComparisonExpr *cmp_expr = new ComparisonExpr(filter_unit->comp(), std::move(left), std::move(right));
-    cmp_exprs.emplace_back(cmp_expr);
+    comparisons.push_back(make_unique<ComparisonExpr>(filter_unit->comp(), std::move(left), std::move(right)));
   }
-
-  unique_ptr<PredicateLogicalOperator> predicate_oper;
-  if (!cmp_exprs.empty()) {
-    unique_ptr<ConjunctionExpr> conjunction_expr(new ConjunctionExpr(ConjunctionExpr::Type::AND, cmp_exprs));
-    predicate_oper = unique_ptr<PredicateLogicalOperator>(new PredicateLogicalOperator(std::move(conjunction_expr)));
-  }
-
-  logical_operator = std::move(predicate_oper);
-  return rc;
+  return RC::SUCCESS;
 }
 
 int LogicalPlanGenerator::implicit_cast_cost(AttrType from, AttrType to)
@@ -274,59 +317,37 @@ RC LogicalPlanGenerator::create_group_by_plan(SelectStmt *select_stmt, unique_pt
   vector<unique_ptr<Expression>> &group_by_expressions = select_stmt->group_by();
   vector<Expression *> aggregate_expressions;
   vector<unique_ptr<Expression>> &query_expressions = select_stmt->query_expressions();
-  function<RC(unique_ptr<Expression>&)> collector = [&](unique_ptr<Expression> &expr) -> RC {
-    RC rc = RC::SUCCESS;
+  bool found_unbound_column = false;
+  function<RC(unique_ptr<Expression> &)> bind_group_output = [&](unique_ptr<Expression> &expr) {
     if (expr->type() == ExprType::AGGREGATION) {
       expr->set_pos(aggregate_expressions.size() + group_by_expressions.size());
       aggregate_expressions.push_back(expr.get());
+      return RC::SUCCESS;
     }
-    rc = ExpressionIterator::iterate_child_expr(*expr, collector);
-    return rc;
-  };
-
-  function<RC(unique_ptr<Expression>&)> bind_group_by_expr = [&](unique_ptr<Expression> &expr) -> RC {
-    RC rc = RC::SUCCESS;
-    for (size_t i = 0; i < group_by_expressions.size(); i++) {
-      auto &group_by = group_by_expressions[i];
-      if (expr->type() == ExprType::AGGREGATION) {
-        break;
-      } else if (expr->equal(*group_by)) {
+    for (size_t i = 0; i < group_by_expressions.size(); ++i) {
+      if (expr->equal(*group_by_expressions[i])) {
         expr->set_pos(i);
-        continue;
-      } else {
-        rc = ExpressionIterator::iterate_child_expr(*expr, bind_group_by_expr);
+        return RC::SUCCESS;
       }
     }
-    return rc;
-  };
-
- bool found_unbound_column = false;
-  function<RC(unique_ptr<Expression>&)> find_unbound_column = [&](unique_ptr<Expression> &expr) -> RC {
-    RC rc = RC::SUCCESS;
-    if (expr->type() == ExprType::AGGREGATION) {
-      // do nothing
-    } else if (expr->pos() != -1) {
-      // do nothing
-    } else if (expr->type() == ExprType::FIELD) {
+    if (expr->type() == ExprType::FIELD) {
       found_unbound_column = true;
-    }else {
-      rc = ExpressionIterator::iterate_child_expr(*expr, find_unbound_column);
     }
-    return rc;
+    return ExpressionIterator::iterate_child_expr(*expr, bind_group_output);
   };
-  
 
   for (unique_ptr<Expression> &expression : query_expressions) {
-    bind_group_by_expr(expression);
+    RC rc = bind_group_output(expression);
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
   }
 
-  for (unique_ptr<Expression> &expression : query_expressions) {
-    find_unbound_column(expression);
-  }
-
-  // collect all aggregate expressions
-  for (unique_ptr<Expression> &expression : query_expressions) {
-    collector(expression);
+  for (OrderByItem &item : select_stmt->order_by()) {
+    RC rc = bind_group_output(item.expression);
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
   }
 
   if (group_by_expressions.empty() && aggregate_expressions.empty()) {

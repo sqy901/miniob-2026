@@ -1,0 +1,95 @@
+SETUP
+create table items(id int not null, grp int nullable, amount float null, label char(8));
+SUCCESS
+create table points(grp int null, bonus int, flag int);
+SUCCESS
+create table enabled(flag int, active int);
+SUCCESS
+create table empty_items(id int);
+SUCCESS
+insert into items values(1,1,10.0,'b');
+SUCCESS
+insert into items values(2,1,20.0,'a');
+SUCCESS
+insert into items values(3,2,null,'c');
+SUCCESS
+insert into items values(4,null,8.0,'d');
+SUCCESS
+insert into items values(5,null,null,'e');
+SUCCESS
+insert into items values(6,0,4.0,'z');
+SUCCESS
+insert into points values(1,7,1);
+SUCCESS
+insert into points values(1,12,1);
+SUCCESS
+insert into points values(2,10,0);
+SUCCESS
+insert into points values(0,8,1);
+SUCCESS
+insert into points values(null,99,1);
+SUCCESS
+insert into enabled values(0,0);
+SUCCESS
+insert into enabled values(1,1);
+SUCCESS
+create index items_grp on items(grp);
+SUCCESS
+
+AGGREGATION AND EMPTY INPUT
+select count(*),count(amount),min(amount),max(amount),avg(amount) from items;
+COUNT(*) | COUNT(AMOUNT) | MIN(AMOUNT) | MAX(AMOUNT) | AVG(AMOUNT)
+6 | 4 | 4 | 20 | 10.5
+select count(*),count(id),min(id),avg(id) from empty_items;
+COUNT(*) | COUNT(ID) | MIN(ID) | AVG(ID)
+0 | 0 | NULL | NULL
+select count(*) from items where 1=0;
+COUNT(*)
+0
+select count() from items;
+FAILURE
+select max(amount,grp) from items;
+FAILURE
+
+NULL AND INDEXED ZERO
+select id from items where grp is null order by id;
+ID
+4
+5
+select id from items where grp=0;
+ID
+6
+select count(*) from items where grp=null;
+COUNT(*)
+0
+
+HIDDEN SORT KEYS AND MIXED DIRECTIONS
+select id,label from items order by grp,amount desc,id;
+ID | LABEL
+4 | D
+5 | E
+6 | Z
+2 | A
+1 | B
+3 | C
+
+COMPOSITE GROUPING
+select grp,amount,count(*) from items where id>=3 group by grp,amount order by grp,amount desc;
+GRP | AMOUNT | COUNT(*)
+NULL | 8 | 1
+NULL | NULL | 1
+0 | 4 | 1
+2 | NULL | 1
+
+LOCAL ON PREDICATE AND QUALIFIED COLUMN NAMES
+select items.id,points.bonus from items inner join points on items.grp=points.grp and points.bonus>8 order by items.id;
+ITEMS.ID | POINTS.BONUS
+1 | 12
+2 | 12
+3 | 10
+
+COMBINED JOIN, WHERE, GROUP BY, AGGREGATE, NULL AND ORDER BY
+select items.grp,count(*),avg(items.amount),max(points.bonus) from items inner join points on items.grp=points.grp and points.bonus>5 inner join enabled on points.flag=enabled.flag where enabled.active=1 group by items.grp order by max(points.bonus) desc,items.grp;
+ITEMS.GRP | COUNT(*) | AVG(ITEMS.AMOUNT) | MAX(POINTS.BONUS)
+1 | 4 | 15 | 12
+0 | 1 | 4 | 8

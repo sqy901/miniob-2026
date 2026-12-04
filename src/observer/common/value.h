@@ -56,6 +56,8 @@ public:
   Value &operator=(Value &&other);
 
   void reset();
+  void set_null();
+  bool is_null() const { return attr_type_ == AttrType::NULLS; }
 
   static RC add(const Value &left, const Value &right, Value &result)
   {
@@ -96,6 +98,8 @@ public:
   string to_string() const;
 
   int compare(const Value &other) const;
+  // Sorting and grouping need transitive equality for stored floating values.
+  int compare_for_ordering(const Value &other) const;
 
   char *data() const;
 
@@ -112,7 +116,6 @@ public:
   string   get_string() const;
   string_t get_string_t() const;
   bool     get_boolean() const;
-  bool     is_null() const {return is_null_; }
 
 public:
   void set_int(int val);
@@ -120,7 +123,6 @@ public:
   void set_string(const char *s, int len = 0);
   void set_empty_string(int len);
   void set_string_from_other(const Value &other);
-  void set_null() {reset(); is_null_ = true; }
 
 private:
   AttrType attr_type_ = AttrType::UNDEFINED;
@@ -136,5 +138,4 @@ private:
 
   /// 是否申请并占有内存, 目前对于 CHARS 类型 own_data_ 为true, 其余类型 own_data_ 为false
   bool own_data_ = false;
-  bool is_null_ = false;
 };

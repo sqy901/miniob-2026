@@ -65,12 +65,18 @@ public:
 
   int record_size() const;
 
+  bool field_is_null(const char *record, const FieldMeta &field) const;
+  void set_field_null(char *record, const FieldMeta &field, bool is_null) const;
+
 public:
   int  serialize(ostream &os) const override;
   int  deserialize(istream &is) override;
   int  get_serial_size() const override;
   void to_string(string &output) const override;
   void desc(ostream &os) const;
+
+private:
+  void finish_record_layout(int payload_size);
 
 protected:
   int32_t           table_id_ = -1;
@@ -83,4 +89,5 @@ protected:
   StorageEngine     storage_engine_;
 
   int record_size_ = 0;
+  int null_bitmap_offset_ = -1;
 };

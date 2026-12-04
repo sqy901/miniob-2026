@@ -14,6 +14,8 @@ See the Mulan PSL v2 for more details. */
 
 #include "common/value.h"
 
+#include <cmath>
+
 #include "common/lang/comparator.h"
 #include "common/lang/exception.h"
 #include "common/lang/sstream.h"
@@ -110,6 +112,12 @@ void Value::reset()
   own_data_  = false;
 }
 
+void Value::set_null()
+{
+  reset();
+  attr_type_ = AttrType::NULLS;
+}
+
 void Value::set_data(char *data, int length)
 {
   switch (attr_type_) {
@@ -193,11 +201,10 @@ void Value::set_empty_string(int len)
 
 void Value::set_value(const Value &value)
 {
-  if (value.is_null()) {
-    set_null();
-    return;
-  }
   switch (value.attr_type_) {
+    case AttrType::NULLS: {
+      set_null();
+    } break;
     case AttrType::INTS: {
       set_int(value.get_int());
     } break;
@@ -219,7 +226,8 @@ void Value::set_value(const Value &value)
 void Value::set_string_from_other(const Value &other)
 {
   ASSERT(attr_type_ == AttrType::CHARS, "attr type is not CHARS");
-  if (own_data_ && other.value_.pointer_value_ != nullptr && length_ != 0) {
+  value_.pointer_value_ = other.value_.pointer_value_;
+  if (own_data_ && other.value_.pointer_value_ != nullptr) {
     this->value_.pointer_value_ = new char[this->length_ + 1];
     memcpy(this->value_.pointer_value_, other.value_.pointer_value_, this->length_);
     this->value_.pointer_value_[this->length_] = '\0';
@@ -240,7 +248,7 @@ char *Value::data() const
 
 string Value::to_string() const
 {
-  if (is_null_) {
+  if (is_null()) {
     return "NULL";
   }
   string res;
@@ -252,11 +260,34 @@ string Value::to_string() const
   return res;
 }
 
-int Value::compare(const Value &other) const { return DataType::type_instance(this->attr_type_)->compare(*this, other); }
+int Value::compare(const Value &other) const
+{
+  // Internal order: NULL is the smallest value and ties with another NULL.
+  // ComparisonExpr handles the SQL predicate rules before it calls compare.
+  if (is_null() || other.is_null()) {
+    return static_cast<int>(other.is_null()) - static_cast<int>(is_null());
+  }
+  return DataType::type_instance(attr_type_)->compare(*this, other);
+}
+
+int Value::compare_for_ordering(const Value &other) const
+{
+  if (attr_type_ == AttrType::FLOATS && other.attr_type_ == AttrType::FLOATS) {
+    const float left  = get_float();
+    const float right = other.get_float();
+    // Equal NaNs tie and follow finite values. Normalize neither operand:
+    // direct float equality already treats the two signed zeros as equal.
+    if (std::isnan(left) || std::isnan(right)) {
+      return static_cast<int>(std::isnan(left)) - static_cast<int>(std::isnan(right));
+    }
+    return static_cast<int>(left > right) - static_cast<int>(left < right);
+  }
+  return compare(other);
+}
 
 int Value::get_int() const
 {
-  if (is_null_) { return 0; }
+  if (is_null()) { return 0; }
   switch (attr_type_) {
     case AttrType::CHARS: {
       try {
@@ -285,7 +316,7 @@ int Value::get_int() const
 
 float Value::get_float() const
 {
-  if (is_null_) { return 0.0; }
+  if (is_null()) { return 0.0; }
   switch (attr_type_) {
     case AttrType::CHARS: {
       try {
@@ -322,7 +353,7 @@ string_t Value::get_string_t() const
 
 bool Value::get_boolean() const
 {
-  if (is_null_) { return false; }
+  if (is_null()) { return false; }
   switch (attr_type_) {
     case AttrType::CHARS: {
       try {

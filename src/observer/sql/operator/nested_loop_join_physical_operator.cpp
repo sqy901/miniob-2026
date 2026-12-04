@@ -14,120 +14,94 @@ See the Mulan PSL v2 for more details. */
 
 #include "sql/operator/nested_loop_join_physical_operator.h"
 
-NestedLoopJoinPhysicalOperator::NestedLoopJoinPhysicalOperator() {}
+NestedLoopJoinPhysicalOperator::NestedLoopJoinPhysicalOperator(vector<unique_ptr<Expression>> predicates)
+    : predicates_(std::move(predicates))
+{}
 
 RC NestedLoopJoinPhysicalOperator::open(Trx *trx)
 {
   if (children_.size() != 2) {
-    LOG_WARN("nlj operator should have 2 children");
     return RC::INTERNAL;
   }
 
-  RC rc         = RC::SUCCESS;
-  left_         = children_[0].get();
-  right_        = children_[1].get();
-  right_closed_ = true;
-  round_done_   = true;
-
-  rc   = left_->open(trx);
+  left_ = children_[0].get();
+  right_ = children_[1].get();
+  right_open_ = false;
   trx_ = trx;
-  return rc;
+  return left_->open(trx);
 }
 
 RC NestedLoopJoinPhysicalOperator::next()
 {
-  RC   rc             = RC::SUCCESS;
-  while (RC::SUCCESS == rc) {
-    bool left_need_step = (left_tuple_ == nullptr);
-    if (round_done_) {
-      left_need_step = true;
-    }
+  while (true) {
+    if (!right_open_) {
+      RC rc = left_->next();
+      if (OB_FAIL(rc)) {
+        return rc;
+      }
 
-    if (left_need_step) {
-      rc = left_next();
-      if (rc != RC::SUCCESS) {
+      Tuple *left_tuple = left_->current_tuple();
+      if (left_tuple == nullptr) {
+        return RC::INTERNAL;
+      }
+      joined_tuple_.set_left(left_tuple);
+
+      right_open_ = true;
+      rc = right_->open(trx_);
+      if (OB_FAIL(rc)) {
         return rc;
       }
     }
 
-    rc = right_next();
-    if (rc != RC::SUCCESS) {
-      if (rc == RC::RECORD_EOF) {
-        rc = RC::SUCCESS;
-        round_done_ = true;
-        continue;
-      } else {
+    RC rc = right_->next();
+    if (rc == RC::RECORD_EOF) {
+      rc = right_->close();
+      right_open_ = false;
+      if (OB_FAIL(rc)) {
         return rc;
       }
+      continue;
+    }
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+
+    Tuple *right_tuple = right_->current_tuple();
+    if (right_tuple == nullptr) {
+      return RC::INTERNAL;
+    }
+    joined_tuple_.set_right(right_tuple);
+
+    // Evaluate ON on this pair before passing it to later joins or WHERE.
+    bool matched = true;
+    for (const auto &predicate : predicates_) {
+      Value value;
+      rc = predicate->get_value(joined_tuple_, value);
+      if (OB_FAIL(rc)) {
+        return rc;
+      }
+      if (!value.get_boolean()) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) {
+      return RC::SUCCESS;
     }
   }
-  return rc;
 }
 
 RC NestedLoopJoinPhysicalOperator::close()
 {
   RC rc = left_->close();
-  if (rc != RC::SUCCESS) {
-    LOG_WARN("failed to close left oper. rc=%s", strrc(rc));
-  }
-
-  if (!right_closed_) {
-    rc = right_->close();
-    if (rc != RC::SUCCESS) {
-      LOG_WARN("failed to close right oper. rc=%s", strrc(rc));
-    } else {
-      right_closed_ = true;
+  if (right_open_) {
+    RC right_rc = right_->close();
+    right_open_ = false;
+    if (OB_SUCC(rc)) {
+      rc = right_rc;
     }
   }
   return rc;
 }
 
 Tuple *NestedLoopJoinPhysicalOperator::current_tuple() { return &joined_tuple_; }
-
-RC NestedLoopJoinPhysicalOperator::left_next()
-{
-  RC rc = RC::SUCCESS;
-  rc    = left_->next();
-  if (rc != RC::SUCCESS) {
-    return rc;
-  }
-
-  left_tuple_ = left_->current_tuple();
-  joined_tuple_.set_left(left_tuple_);
-  return rc;
-}
-
-RC NestedLoopJoinPhysicalOperator::right_next()
-{
-  RC rc = RC::SUCCESS;
-  if (round_done_) {
-    if (!right_closed_) {
-      rc = right_->close();
-
-      right_closed_ = true;
-      if (rc != RC::SUCCESS) {
-        return rc;
-      }
-    }
-
-    rc = right_->open(trx_);
-    if (rc != RC::SUCCESS) {
-      return rc;
-    }
-    right_closed_ = false;
-
-    round_done_ = false;
-  }
-
-  rc = right_->next();
-  if (rc != RC::SUCCESS) {
-    if (rc == RC::RECORD_EOF) {
-      round_done_ = true;
-    }
-    return rc;
-  }
-
-  right_tuple_ = right_->current_tuple();
-  joined_tuple_.set_right(right_tuple_);
-  return rc;
-}

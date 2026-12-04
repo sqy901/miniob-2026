@@ -20,22 +20,22 @@ void LogicalOperator::add_child(unique_ptr<LogicalOperator> oper) {
   children_.emplace_back(std::move(oper));
 }
 void LogicalOperator::add_expressions(unique_ptr<Expression> expr) { expressions_.emplace_back(std::move(expr)); }
-bool LogicalOperator::can_generate_vectorized_operator(const LogicalOperatorType &type)
+bool LogicalOperator::supports_chunk() const
 {
-  bool bool_ret = false;
-  switch (type)
-  {
-  case LogicalOperatorType::CALC:
-  case LogicalOperatorType::DELETE:
-  case LogicalOperatorType::INSERT:
-    bool_ret = false;
-    break;
-  
-  default:
-    bool_ret = true;
-    break;
+  switch (type()) {
+    case LogicalOperatorType::TABLE_GET:
+    case LogicalOperatorType::PROJECTION:
+    case LogicalOperatorType::GROUP_BY:
+    case LogicalOperatorType::EXPLAIN:
+      for (const auto &child : children_) {
+        if (!child->supports_chunk()) {
+          return false;
+        }
+      }
+      return true;
+    default:
+      return false;
   }
-  return bool_ret;
 }
 
 void LogicalOperator::generate_general_child()

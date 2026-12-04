@@ -19,6 +19,7 @@ See the Mulan PSL v2 for more details. */
 #include "storage/db/db.h"
 #include "storage/table/table.h"
 #include "sql/parser/expression_binder.h"
+#include "sql/expr/expression_iterator.h"
 
 FilterStmt::~FilterStmt()
 {
@@ -51,34 +52,6 @@ RC FilterStmt::create(Db *db, Table *default_table, unordered_map<string, Table 
   return rc;
 }
 
-RC get_table_and_field(Db *db, Table *default_table, unordered_map<string, Table *> *tables,
-    const RelAttrSqlNode &attr, Table *&table, const FieldMeta *&field)
-{
-  if (common::is_blank(attr.relation_name.c_str())) {
-    table = default_table;
-  } else if (nullptr != tables) {
-    auto iter = tables->find(attr.relation_name);
-    if (iter != tables->end()) {
-      table = iter->second;
-    }
-  } else {
-    table = db->find_table(attr.relation_name.c_str());
-  }
-  if (nullptr == table) {
-    LOG_WARN("No such table: attr.relation_name: %s", attr.relation_name.c_str());
-    return RC::SCHEMA_TABLE_NOT_EXIST;
-  }
-
-  field = table->table_meta().field(attr.attribute_name.c_str());
-  if (nullptr == field) {
-    LOG_WARN("no such field in table: table %s, field %s", table->name(), attr.attribute_name.c_str());
-    table = nullptr;
-    return RC::SCHEMA_FIELD_NOT_EXIST;
-  }
-
-  return RC::SUCCESS;
-}
-
 RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<string, Table *> *tables,
     ConditionSqlNode &condition, FilterUnit *&filter_unit)
 {
@@ -87,6 +60,15 @@ RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<st
   CompOp comp = condition.comp;
   if (comp < EQUAL_TO || comp >= NO_OP) {
     LOG_WARN("invalid compare operator : %d", comp);
+    return RC::INVALID_ARGUMENT;
+  }
+
+  if (condition.left_expr == nullptr || condition.right_expr == nullptr) {
+    LOG_WARN("null expression in filter condition");
+    return RC::INVALID_ARGUMENT;
+  }
+  if (condition.left_expr->type() == ExprType::STAR || condition.right_expr->type() == ExprType::STAR) {
+    LOG_WARN("star expression is not allowed in filter condition");
     return RC::INVALID_ARGUMENT;
   }
 
@@ -121,9 +103,21 @@ RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<st
     return RC::INVALID_ARGUMENT;
   }
 
-  filter_unit = new FilterUnit;
-  filter_unit->set_comp(comp);
-  filter_unit->set_left(std::move(bound_left[0]));
-  filter_unit->set_right(std::move(bound_right[0]));
+  function<RC(unique_ptr<Expression> &)> reject_aggregation = [&](unique_ptr<Expression> &expr) -> RC {
+    if (expr->type() == ExprType::AGGREGATION) {
+      LOG_WARN("aggregation is not allowed in filter condition");
+      return RC::INVALID_ARGUMENT;
+    }
+    return ExpressionIterator::iterate_child_expr(*expr, reject_aggregation);
+  };
+  if (OB_FAIL(rc = reject_aggregation(bound_left[0])) || OB_FAIL(rc = reject_aggregation(bound_right[0]))) {
+    return rc;
+  }
+
+  auto unit = make_unique<FilterUnit>();
+  unit->set_comp(comp);
+  unit->set_left(std::move(bound_left[0]));
+  unit->set_right(std::move(bound_right[0]));
+  filter_unit = unit.release();
   return RC::SUCCESS;
 }

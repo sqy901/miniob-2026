@@ -82,11 +82,20 @@ RC BplusTreeIndex::close()
 
 RC BplusTreeIndex::insert_entry(const char *record, const RID *rid)
 {
+  // Ordinary comparisons can never match NULL. Omit its key instead of
+  // inserting the zeroed payload. IS NULL uses a table scan. A future
+  // multi-column or unique index must check the bits for each indexed field.
+  if (table_->table_meta().field_is_null(record, field_meta_)) {
+    return RC::SUCCESS;
+  }
   return index_handler_.insert_entry(record + field_meta_.offset(), rid);
 }
 
 RC BplusTreeIndex::delete_entry(const char *record, const RID *rid)
 {
+  if (table_->table_meta().field_is_null(record, field_meta_)) {
+    return RC::SUCCESS;
+  }
   return index_handler_.delete_entry(record + field_meta_.offset(), rid);
 }
 

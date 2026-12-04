@@ -51,6 +51,8 @@ enum CompOp
   LESS_THAN,    ///< "<"
   GREAT_EQUAL,  ///< ">="
   GREAT_THAN,   ///< ">"
+  IS_NULL,
+  IS_NOT_NULL,
   NO_OP
 };
 
@@ -89,12 +91,25 @@ struct ConditionSqlNode
  * 甚至可以包含复杂的表达式。
  */
 
+struct OrderByItem
+{
+  unique_ptr<Expression> expression;
+  bool ascending = true;
+};
+
+struct FromRelationSqlNode
+{
+  string                   name;
+  vector<ConditionSqlNode> on;  ///< 空表示新的一段 FROM 列表，有条件表示接在当前 INNER JOIN 链上
+};
+
 struct SelectSqlNode
 {
   vector<unique_ptr<Expression>> expressions;  ///< 查询的表达式
-  vector<string>                 relations;    ///< 查询的表
+  vector<FromRelationSqlNode>    relations;    ///< 查询的表和各自的 ON 条件
   vector<ConditionSqlNode>       conditions;   ///< 查询条件，使用AND串联起来多个条件
   vector<unique_ptr<Expression>> group_by;     ///< group by clause
+  vector<OrderByItem>             order_by;
 };
 
 /**
@@ -149,6 +164,7 @@ struct AttrInfoSqlNode
   AttrType type;    ///< Type of attribute
   string   name;    ///< Attribute name
   size_t   length;  ///< Length of attribute
+  bool     nullable = false;
 };
 
 /**

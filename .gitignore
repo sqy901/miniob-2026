@@ -22,6 +22,7 @@ GRTAGS
 GPATH
 GTAGS
 docs/book
+docs/experiments
 **/__pycache__
 #*#
 
