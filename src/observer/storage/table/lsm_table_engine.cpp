@@ -18,7 +18,7 @@ See the Mulan PSL v2 for more details. */
 #include "storage/common/codec.h"
 #include "storage/trx/lsm_mvcc_trx.h"
 
-RC LsmTableEngine::insert_record(Record &record)
+RC LsmTableEngine::insert_record(Record &record, const RID *ignore_rid)
 {
   RC rc = RC::SUCCESS;
   // TODO: set auto increment id, and keep durability.

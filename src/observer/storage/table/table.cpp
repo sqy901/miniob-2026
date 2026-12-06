@@ -172,9 +172,9 @@ RC Table::open(Db *db, const char *meta_file, const char *base_dir)
   return rc;
 }
 
-RC Table::insert_record(Record &record)
+RC Table::insert_record(Record &record, const RID *ignore_rid)
 {
-  return engine_->insert_record(record);
+  return engine_->insert_record(record, ignore_rid);
 }
 
 RC Table::insert_chunk(const Chunk& chunk)
@@ -301,9 +301,9 @@ RC Table::get_chunk_scanner(ChunkFileScanner &scanner, Trx *trx, ReadWriteMode m
   return engine_->get_chunk_scanner(scanner, trx, mode);
 }
 
-RC Table::create_index(Trx *trx, const FieldMeta *field_meta, const char *index_name)
+RC Table::create_index(Trx *trx, const vector<const FieldMeta *> &fields, const char *index_name, bool unique)
 {
-  return engine_->create_index(trx, field_meta, index_name);
+  return engine_->create_index(trx, fields, index_name, unique);
 }
 
 RC Table::delete_record(const Record &record)

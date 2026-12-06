@@ -19,53 +19,80 @@ See the Mulan PSL v2 for more details. */
 #include "storage/table/table_meta.h"
 #include "json/json.h"
 
-const static Json::StaticString FIELD_NAME("name");
-const static Json::StaticString FIELD_FIELD_NAME("field_name");
-
 RC IndexMeta::init(const char *name, const FieldMeta &field)
 {
-  if (common::is_blank(name)) {
-    LOG_ERROR("Failed to init index, name is empty.");
+  return init(name, {&field}, false);
+}
+
+RC IndexMeta::init(const char *name, const vector<const FieldMeta *> &fields, bool unique)
+{
+  if (common::is_blank(name) || fields.empty()) {
     return RC::INVALID_ARGUMENT;
   }
-
-  name_  = name;
-  field_ = field.name();
+  vector<string> names;
+  for (const FieldMeta *field : fields) {
+    if (field == nullptr) {
+      return RC::INVALID_ARGUMENT;
+    }
+    for (const string &previous : names) {
+      if (previous == field->name()) {
+        return RC::INVALID_ARGUMENT;
+      }
+    }
+    names.emplace_back(field->name());
+  }
+  name_ = name;
+  fields_.swap(names);
+  unique_ = unique;
   return RC::SUCCESS;
 }
 
 void IndexMeta::to_json(Json::Value &json_value) const
 {
-  json_value[FIELD_NAME]       = name_;
-  json_value[FIELD_FIELD_NAME] = field_;
+  json_value["name"] = name_;
+  json_value["field_name"] = fields_.front(); // Preserve the legacy single-field metadata.
+  json_value["field_names"] = Json::Value(Json::arrayValue);
+  for (const string &field : fields_) {
+    json_value["field_names"].append(field);
+  }
+  json_value["unique"] = unique_;
 }
 
 RC IndexMeta::from_json(const TableMeta &table, const Json::Value &json_value, IndexMeta &index)
 {
-  const Json::Value &name_value  = json_value[FIELD_NAME];
-  const Json::Value &field_value = json_value[FIELD_FIELD_NAME];
-  if (!name_value.isString()) {
-    LOG_ERROR("Index name is not a string. json value=%s", name_value.toStyledString().c_str());
+  if (!json_value["name"].isString() ||
+      (json_value.isMember("unique") && !json_value["unique"].isBool())) {
     return RC::INTERNAL;
   }
-
-  if (!field_value.isString()) {
-    LOG_ERROR("Field name of index [%s] is not a string. json value=%s",
-        name_value.asCString(), field_value.toStyledString().c_str());
+  Json::Value names = json_value["field_names"];
+  if (!json_value.isMember("field_names")) {
+    names = Json::Value(Json::arrayValue);
+    names.append(json_value["field_name"]);
+  }
+  if (!names.isArray() || names.empty()) {
     return RC::INTERNAL;
   }
-
-  const FieldMeta *field = table.field(field_value.asCString());
-  if (nullptr == field) {
-    LOG_ERROR("Deserialize index [%s]: no such field: %s", name_value.asCString(), field_value.asCString());
-    return RC::SCHEMA_FIELD_MISSING;
+  vector<const FieldMeta *> fields;
+  for (const Json::Value &name : names) {
+    if (!name.isString()) {
+      return RC::INTERNAL;
+    }
+    const FieldMeta *field = table.field(name.asCString());
+    if (field == nullptr) {
+      return RC::SCHEMA_FIELD_MISSING;
+    }
+    fields.push_back(field);
   }
-
-  return index.init(name_value.asCString(), *field);
+  return index.init(json_value["name"].asCString(), fields, json_value.get("unique", false).asBool());
 }
 
 const char *IndexMeta::name() const { return name_.c_str(); }
+const char *IndexMeta::field() const { return fields_.front().c_str(); }
 
-const char *IndexMeta::field() const { return field_.c_str(); }
-
-void IndexMeta::desc(ostream &os) const { os << "index name=" << name_ << ", field=" << field_; }
+void IndexMeta::desc(ostream &os) const
+{
+  os << "index name=" << name_ << ", unique=" << unique_ << ", fields=";
+  for (const string &field : fields_) {
+    os << field << " ";
+  }
+}

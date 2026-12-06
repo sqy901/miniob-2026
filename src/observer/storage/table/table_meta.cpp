@@ -200,12 +200,16 @@ const IndexMeta *TableMeta::index(const char *name) const
 
 const IndexMeta *TableMeta::find_index_by_field(const char *field) const
 {
+  const IndexMeta *prefix = nullptr;
   for (const IndexMeta &index : indexes_) {
     if (0 == strcmp(index.field(), field)) {
-      return &index;
+      if (index.fields().size() == 1) {
+        return &index;
+      }
+      prefix = &index;
     }
   }
-  return nullptr;
+  return prefix;
 }
 
 const IndexMeta *TableMeta::index(int i) const { return &indexes_[i]; }

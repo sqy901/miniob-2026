@@ -37,7 +37,8 @@ RC CreateIndexExecutor::execute(SQLStageEvent *sql_event)
   // id -1 and would incorrectly consider every committed row invisible.
   RC rc = trx->start_if_need();
   if (OB_SUCC(rc)) {
-    rc = table->create_index(trx, create_index_stmt->field_meta(), create_index_stmt->index_name().c_str());
+    rc = table->create_index(trx, create_index_stmt->fields(), create_index_stmt->index_name().c_str(),
+        create_index_stmt->unique());
   }
   if (!session->is_trx_multi_operation_mode()) {
     RC end_rc = OB_SUCC(rc) ? trx->commit() : trx->rollback();

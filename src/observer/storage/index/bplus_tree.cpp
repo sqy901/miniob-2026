@@ -799,7 +799,7 @@ RC BplusTreeHandler::create(LogHandler &log_handler,
                             AttrType attr_type, 
                             int attr_length, 
                             int internal_max_size /* = -1*/,
-                            int leaf_max_size /* = -1 */)
+                            int leaf_max_size /* = -1 */, const vector<IndexKeyPart> &parts)
 {
   RC rc = bpm.create_file(file_name);
   if (OB_FAIL(rc)) {
@@ -817,7 +817,7 @@ RC BplusTreeHandler::create(LogHandler &log_handler,
   }
   LOG_INFO("Successfully open index file %s.", file_name);
 
-  rc = this->create(log_handler, *bp, attr_type, attr_length, internal_max_size, leaf_max_size);
+  rc = this->create(log_handler, *bp, attr_type, attr_length, internal_max_size, leaf_max_size, parts);
   if (OB_FAIL(rc)) {
     bpm.close_file(file_name);
     return rc;
@@ -832,8 +832,12 @@ RC BplusTreeHandler::create(LogHandler &log_handler,
             AttrType attr_type,
             int attr_length,
             int internal_max_size /* = -1 */,
-            int leaf_max_size /* = -1 */)
+            int leaf_max_size /* = -1 */, const vector<IndexKeyPart> &parts)
 {
+  if (parts.size() > IndexFileHeader::MAX_FIELDS || attr_length <= 0 ||
+      calc_internal_page_capacity(attr_length) < 3 || calc_leaf_page_capacity(attr_length) < 3) {
+    return RC::INVALID_ARGUMENT;
+  }
   if (internal_max_size < 0) {
     internal_max_size = calc_internal_page_capacity(attr_length);
   }
@@ -864,12 +868,18 @@ RC BplusTreeHandler::create(LogHandler &log_handler,
 
   char            *pdata         = header_frame->data();
   IndexFileHeader *file_header   = (IndexFileHeader *)pdata;
+  *file_header = IndexFileHeader();
   file_header->attr_length       = attr_length;
   file_header->key_length        = attr_length + sizeof(RID);
   file_header->attr_type         = attr_type;
   file_header->internal_max_size = internal_max_size;
   file_header->leaf_max_size     = leaf_max_size;
   file_header->root_page         = BP_INVALID_PAGE_NUM;
+  file_header->composite_magic   = parts.empty() ? 0 : IndexFileHeader::COMPOSITE_MAGIC;
+  file_header->field_count       = static_cast<int32_t>(parts.size());
+  for (size_t i = 0; i < parts.size(); i++) {
+    file_header->fields[i] = parts[i];
+  }
 
   // 取消记录日志的原因请参考下面的sync调用的地方。
   // mtr.logger().init_header_page(header_frame, *file_header);
@@ -886,7 +896,7 @@ RC BplusTreeHandler::create(LogHandler &log_handler,
     return RC::NOMEM;
   }
 
-  key_comparator_.init(file_header->attr_type, file_header->attr_length);
+  key_comparator_.init(file_header->attr_type, file_header->attr_length, file_header->key_parts());
   key_printer_.init(file_header->attr_type, file_header->attr_length);
 
   /*
@@ -957,8 +967,11 @@ RC BplusTreeHandler::open(LogHandler &log_handler, DiskBufferPool &buffer_pool)
 
   // close old page_handle
   buffer_pool.unpin_page(frame);
+  if (file_header_.attr_type == AttrType::UNDEFINED && file_header_.key_parts().empty()) {
+    return RC::INTERNAL;
+  }
 
-  key_comparator_.init(file_header_.attr_type, file_header_.attr_length);
+  key_comparator_.init(file_header_.attr_type, file_header_.attr_length, file_header_.key_parts());
   key_printer_.init(file_header_.attr_type, file_header_.attr_length);
   LOG_INFO("Successfully open index");
   return RC::SUCCESS;
@@ -1437,7 +1450,7 @@ RC BplusTreeHandler::recover_init_header_page(BplusTreeMiniTransaction &mtr, Fra
   header_dirty_ = false;
   frame->mark_dirty();
 
-  key_comparator_.init(file_header_.attr_type, file_header_.attr_length);
+  key_comparator_.init(file_header_.attr_type, file_header_.attr_length, file_header_.key_parts());
   key_printer_.init(file_header_.attr_type, file_header_.attr_length);
 
   return RC::SUCCESS;

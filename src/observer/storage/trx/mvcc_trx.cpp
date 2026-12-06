@@ -113,6 +113,11 @@ MvccTrx::~MvccTrx() {}
 
 RC MvccTrx::insert_record(Table *table, Record &record)
 {
+  return insert_record_internal(table, record, nullptr);
+}
+
+RC MvccTrx::insert_record_internal(Table *table, Record &record, const RID *ignore_rid)
+{
   Field begin_field;
   Field end_field;
   trx_fields(table, begin_field, end_field);
@@ -120,7 +125,7 @@ RC MvccTrx::insert_record(Table *table, Record &record)
   begin_field.set_int(record, -trx_id_);
   end_field.set_int(record, trx_kit_.max_trx_id());
 
-  RC rc = table->insert_record(record);
+  RC rc = table->insert_record(record, ignore_rid);
   if (rc != RC::SUCCESS) {
     LOG_WARN("failed to insert record into table. rc=%s", strrc(rc));
     return rc;
@@ -138,7 +143,7 @@ RC MvccTrx::update_record(Table *table, Record &old_record, Record &new_record)
 {
   // Preserve the old row version for other transactions. Existing INSERT and
   // DELETE operations provide commit, rollback and WAL recovery for the pair.
-  RC rc = insert_record(table, new_record);
+  RC rc = insert_record_internal(table, new_record, &old_record.rid());
   if (OB_FAIL(rc)) {
     return rc;
   }

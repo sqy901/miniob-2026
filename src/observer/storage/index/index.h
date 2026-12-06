@@ -59,7 +59,7 @@ public:
    * @param record 插入的记录，当前假设记录是定长的
    * @param[out] rid    插入的记录的位置
    */
-  virtual RC insert_entry(const char *record, const RID *rid) = 0;
+  virtual RC insert_entry(const char *record, const RID *rid, const RID *ignore_rid = nullptr) = 0;
 
   /**
    * @brief 删除一条数据

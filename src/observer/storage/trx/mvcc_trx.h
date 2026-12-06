@@ -96,6 +96,7 @@ public:
   int32_t id() const override { return trx_id_; }
 
 private:
+  RC insert_record_internal(Table *table, Record &record, const RID *ignore_rid);
   RC   commit_with_trx_id(int32_t commit_id);
   void trx_fields(Table *table, Field &begin_xid_field, Field &end_xid_field) const;
 

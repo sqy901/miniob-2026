@@ -49,10 +49,13 @@ public:
   //! @copydoc LogReplayer::replay
   RC replay(const LogEntry &entry) override;
 
+  void set_checkpoint_lsn(LSN lsn) { checkpoint_lsn_ = lsn; }
+
   //! @copydoc LogReplayer::on_done
   RC on_done() override;
 
 private:
+  LSN checkpoint_lsn_ = -1; // Physical entries through this LSN are already durable.
   BufferPoolLogReplayer   buffer_pool_log_replayer_;  ///< 缓冲池日志回放器
   RecordLogReplayer       record_log_replayer_;       ///< record manager 日志回放器
   BplusTreeLogReplayer    bplus_tree_log_replayer_;   ///< bplus tree 日志回放器

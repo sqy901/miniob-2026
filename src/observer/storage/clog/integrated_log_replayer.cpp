@@ -31,6 +31,9 @@ IntegratedLogReplayer::IntegratedLogReplayer(BufferPoolManager &bpm, unique_ptr<
 
 RC IntegratedLogReplayer::replay(const LogEntry &entry)
 {
+  if (entry.lsn() <= checkpoint_lsn_ && entry.module().id() != LogModule::Id::TRANSACTION) {
+    return RC::SUCCESS;
+  }
   switch (entry.module().id()) {
     case LogModule::Id::BUFFER_POOL: return buffer_pool_log_replayer_.replay(entry);
     case LogModule::Id::RECORD_MANAGER: return record_log_replayer_.replay(entry);

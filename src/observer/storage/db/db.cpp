@@ -321,6 +321,9 @@ RC Db::recover()
   }
 
   IntegratedLogReplayer log_replayer(*buffer_pool_manager_, unique_ptr<LogReplayer>(trx_log_replayer));
+  // Log iteration includes the checkpoint entry to preserve the next LSN, but
+  // that entry must not be replayed (its index file may already be discarded).
+  log_replayer.set_checkpoint_lsn(check_point_lsn_);
   RC                    rc = log_handler_->replay(log_replayer, check_point_lsn_ /*start_lsn*/);
   if (OB_FAIL(rc)) {
     LOG_WARN("failed to replay log. rc=%s", strrc(rc));

@@ -16,6 +16,7 @@ See the Mulan PSL v2 for more details. */
 
 #include "storage/index/bplus_tree.h"
 #include "storage/index/index.h"
+#include <mutex>
 
 /**
  * @brief B+树索引
@@ -31,7 +32,7 @@ public:
   RC open(Table *table, const char *file_name, const IndexMeta &index_meta, const FieldMeta &field_meta) override;
   RC close();
 
-  RC insert_entry(const char *record, const RID *rid) override;
+  RC insert_entry(const char *record, const RID *rid, const RID *ignore_rid = nullptr) override;
   RC delete_entry(const char *record, const RID *rid) override;
 
   /**
@@ -43,6 +44,13 @@ public:
   RC sync() override;
 
 private:
+  RC load_fields(Table *table, const IndexMeta &meta);
+  string make_key(const char *record, bool &has_null) const;
+  string prefix_bound(const char *key, int length, bool lower, bool &inclusive) const;
+  RC check_unique(const char *record, const string &key, const RID *ignore_rid);
+
+  vector<FieldMeta> fields_;
+  std::mutex unique_mutex_;
   bool             inited_ = false;
   Table           *table_  = nullptr;
   BplusTreeHandler index_handler_;
