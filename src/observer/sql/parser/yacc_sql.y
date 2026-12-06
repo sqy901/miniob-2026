@@ -98,6 +98,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         VECTOR_T
         NULL_T
         NULLABLE
+        IN
         NOT
         IS
         HELP
@@ -647,6 +648,11 @@ expression:
     | aggregate_expression {
       $$ = $1;
     }
+    | LBRACE select_stmt RBRACE {
+      $$ = new SubQueryExpr(make_unique<SelectSqlNode>(std::move($2->selection)));
+      $$->set_name(token_name(sql_string, &@$));
+      delete $2;
+    }
     ;
 
 aggregate_expression:
@@ -740,6 +746,8 @@ comp_op:
     | LE { $$ = LESS_EQUAL; }
     | GE { $$ = GREAT_EQUAL; }
     | NE { $$ = NOT_EQUAL; }
+    | IN { $$ = IN_OP; }
+    | NOT IN { $$ =  NOT_IN_OP; }
     ;
 
 // your code here

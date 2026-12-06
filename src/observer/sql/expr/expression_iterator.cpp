@@ -67,7 +67,8 @@ RC ExpressionIterator::iterate_child_expr(Expression &expr, function<RC(unique_p
     case ExprType::STAR:
     case ExprType::UNBOUND_FIELD:
     case ExprType::FIELD:
-    case ExprType::VALUE: {
+    case ExprType::VALUE:
+    case ExprType::SUB_QUERY: {
       // Do nothing
     } break;
 
@@ -77,4 +78,17 @@ RC ExpressionIterator::iterate_child_expr(Expression &expr, function<RC(unique_p
   }
 
   return rc;
+}
+
+RC ExpressionIterator::iterate_sub_queries(Expression &expr, function<RC(SubQueryExpr &)> callback)
+{
+  if (expr.type() == ExprType::SUB_QUERY) {
+    return callback(static_cast<SubQueryExpr &>(expr));
+  }
+  return iterate_child_expr(expr, [&](unique_ptr<Expression> &child) -> RC {
+    if (child == nullptr) {
+      return RC::SUCCESS;
+    }
+    return iterate_sub_queries(*child, callback);
+  });
 }

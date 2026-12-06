@@ -72,7 +72,7 @@ RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<st
     return RC::INVALID_ARGUMENT;
   }
 
-  BinderContext binder_context;
+  BinderContext binder_context(db);
   if (tables != nullptr && !tables->empty()) {
     for (const auto &pair : *tables) {
       binder_context.add_table(pair.second);

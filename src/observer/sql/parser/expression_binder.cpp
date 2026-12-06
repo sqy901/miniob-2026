@@ -17,6 +17,7 @@ See the Mulan PSL v2 for more details. */
 #include "common/lang/ranges.h"
 #include "sql/parser/expression_binder.h"
 #include "sql/expr/expression_iterator.h"
+#include "sql/stmt/select_stmt.h"
 
 using namespace common;
 
@@ -96,6 +97,10 @@ RC ExpressionBinder::bind_expression(unique_ptr<Expression> &expr, vector<unique
 
     case ExprType::AGGREGATION: {
       ASSERT(false, "shouldn't be here");
+    } break;
+
+    case ExprType::SUB_QUERY: {
+      return bind_sub_query_expression(expr, bound_expressions);
     } break;
 
     default: {
@@ -462,5 +467,37 @@ RC ExpressionBinder::bind_aggregate_expression(
   }
 
   bound_expressions.emplace_back(std::move(aggregate_expr));
+  return RC::SUCCESS;
+}
+
+RC ExpressionBinder::bind_sub_query_expression(
+    unique_ptr<Expression> &expr, vector<unique_ptr<Expression>> &bound_expressions)
+{
+  if (nullptr == expr) {
+    return RC::SUCCESS;
+  }
+
+  auto *sub_query = static_cast<SubQueryExpr *>(expr.get());
+  if (context_.db() == nullptr || sub_query->sql_node() == nullptr) {
+    return RC::INTERNAL;
+  }
+
+  Stmt *stmt = nullptr;
+  RC    rc   = SelectStmt::create(context_.db(), *sub_query->sql_node(), stmt);
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+
+  unique_ptr<SelectStmt> select_stmt(static_cast<SelectStmt *>(stmt));
+  if (select_stmt->query_expressions().size() != 1) {
+    LOG_WARN("subquery must return 1 column, got %zu", select_stmt->query_expressions().size());
+    return RC::INVALID_ARGUMENT;
+  }
+
+  AttrType val_type = select_stmt->query_expressions()[0]->value_type();
+  int      val_len  = select_stmt->query_expressions()[0]->value_length();
+  sub_query->set_select_stmt(std::move(select_stmt), val_type, val_len);
+
+  bound_expressions.emplace_back(std::move(expr));
   return RC::SUCCESS;
 }

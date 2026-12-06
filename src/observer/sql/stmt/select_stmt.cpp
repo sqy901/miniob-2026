@@ -39,7 +39,7 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
     return RC::INVALID_ARGUMENT;
   }
 
-  BinderContext binder_context;
+  BinderContext binder_context(db);
 
   vector<Table *> tables;
   vector<unique_ptr<FilterStmt>> join_filters;

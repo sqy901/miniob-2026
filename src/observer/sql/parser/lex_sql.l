@@ -117,6 +117,7 @@ TEXT                                    RETURN_TOKEN(TEXT_T);
 VECTOR                                  RETURN_TOKEN(VECTOR_T);
 NULL                                    RETURN_TOKEN(NULL_T);
 NULLABLE                                RETURN_TOKEN(NULLABLE);
+IN                                      RETURN_TOKEN(IN);
 NOT                                     RETURN_TOKEN(NOT);
 IS                                      RETURN_TOKEN(IS);
 LOAD                                    RETURN_TOKEN(LOAD);

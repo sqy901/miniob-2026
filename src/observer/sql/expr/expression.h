@@ -23,6 +23,10 @@ See the Mulan PSL v2 for more details. */
 #include "storage/common/chunk.h"
 
 class Tuple;
+struct SelectSqlNode;
+class SelectStmt;
+class LogicalOperator;
+class PhysicalOperator;
 
 /**
  * @defgroup Expression
@@ -47,6 +51,7 @@ enum class ExprType
   CONJUNCTION,  ///< 多个表达式使用同一种关系(AND或OR)来联结
   ARITHMETIC,   ///< 算术运算
   AGGREGATION,  ///< 聚合运算
+  SUB_QUERY,
 };
 
 /**
@@ -527,4 +532,35 @@ public:
 private:
   Type                   aggregate_type_;
   unique_ptr<Expression> child_;
+};
+
+class SubQueryExpr : public Expression
+{
+public:
+  explicit SubQueryExpr(unique_ptr<SelectSqlNode> sql_node);
+  virtual ~SubQueryExpr() override;
+
+  unique_ptr<Expression> copy() const override;
+
+  ExprType type() const override { return ExprType::SUB_QUERY; }
+  AttrType value_type() const override { return value_type_; }
+  int      value_length() const override { return value_length_; }
+
+  RC get_value(const Tuple &tuple, Value &value) const override;
+
+  SelectSqlNode *sql_node() const { return sql_node_.get(); }
+
+  void        set_select_stmt(unique_ptr<SelectStmt> select_stmt, AttrType value_type, int value_length);
+  SelectStmt *select_stmt() const { return select_stmt_.get(); }
+
+  unique_ptr<LogicalOperator>  &logical_operator() { return logical_oper_; }
+  unique_ptr<PhysicalOperator> &physical_operator() { return physical_oper_; }
+
+private:
+  unique_ptr<SelectSqlNode>    sql_node_;
+  unique_ptr<SelectStmt>       select_stmt_;
+  unique_ptr<LogicalOperator>  logical_oper_;
+  unique_ptr<PhysicalOperator> physical_oper_;
+  AttrType                     value_type_   = AttrType::UNDEFINED;
+  int                          value_length_ = -1;
 };

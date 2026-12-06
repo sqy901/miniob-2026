@@ -16,10 +16,12 @@ See the Mulan PSL v2 for more details. */
 
 #include "sql/expr/expression.h"
 
+class Db;
+
 class BinderContext
 {
 public:
-  BinderContext()          = default;
+  BinderContext(Db *db = nullptr) : db_(db) {};
   virtual ~BinderContext() = default;
 
   void add_table(Table *table) { query_tables_.push_back(table); }
@@ -27,8 +29,10 @@ public:
   Table *find_table(const char *table_name) const;
 
   const vector<Table *> &query_tables() const { return query_tables_; }
+  Db *db() const { return db_; }
 
 private:
+  Db              *db_ = nullptr;
   vector<Table *> query_tables_;
 };
 
@@ -62,4 +66,6 @@ private:
 
 private:
   BinderContext &context_;
+  RC bind_sub_query_expression(
+      unique_ptr<Expression> &sub_query_expr, vector<unique_ptr<Expression>> &bound_expressions);
 };

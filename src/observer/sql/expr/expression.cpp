@@ -15,6 +15,10 @@ See the Mulan PSL v2 for more details. */
 #include "sql/expr/expression.h"
 #include "sql/expr/tuple.h"
 #include "sql/expr/arithmetic_operator.hpp"
+#include "sql/parser/parse_defs.h"
+#include "sql/stmt/select_stmt.h"
+#include "sql/operator/logical_operator.h"
+#include "sql/operator/physical_operator.h"
 
 using namespace std;
 
@@ -640,4 +644,26 @@ RC AggregateExpr::type_from_string(const char *type_str, AggregateExpr::Type &ty
     rc = RC::INVALID_ARGUMENT;
   }
   return rc;
+}
+
+SubQueryExpr::SubQueryExpr(unique_ptr<SelectSqlNode> sql_node) : sql_node_(std::move(sql_node)) {}
+
+SubQueryExpr::~SubQueryExpr() = default;
+
+unique_ptr<Expression> SubQueryExpr::copy() const
+{
+  LOG_WARN("SubQueryExpr::copy is not implemented");
+  return nullptr;
+}
+
+void SubQueryExpr::set_select_stmt(unique_ptr<SelectStmt> select_stmt, AttrType value_type, int value_length)
+{
+  select_stmt_  = std::move(select_stmt);
+  value_type_   = value_type;
+  value_length_ = value_length;
+}
+
+RC SubQueryExpr::get_value(const Tuple &tuple, Value &value) const
+{
+  return RC::UNIMPLEMENTED;
 }

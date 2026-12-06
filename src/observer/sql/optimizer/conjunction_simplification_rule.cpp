@@ -54,7 +54,8 @@ RC ConjunctionSimplificationRule::rewrite(unique_ptr<Expression> &expr, bool &ch
         child_exprs.erase(iter);
       } else {
         // always be false
-        unique_ptr<Expression> child_expr = std::move(child_exprs.front());
+        unique_ptr<Expression> child_expr = std::move(*iter);
+        change_made = true;
         child_exprs.clear();
         expr = std::move(child_expr);
         return rc;
@@ -63,7 +64,8 @@ RC ConjunctionSimplificationRule::rewrite(unique_ptr<Expression> &expr, bool &ch
       // conjunction_type == OR
       if (constant_value == true) {
         // always be true
-        unique_ptr<Expression> child_expr = std::move(child_exprs.front());
+        unique_ptr<Expression> child_expr = std::move(*iter);
+        change_made = true;
         child_exprs.clear();
         expr = std::move(child_expr);
         return rc;
