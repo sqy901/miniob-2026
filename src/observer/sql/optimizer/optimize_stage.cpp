@@ -34,8 +34,8 @@ namespace {
 
 bool supports_cascade(LogicalOperator &oper)
 {
-  if (oper.type() == LogicalOperatorType::GROUP_BY || oper.type() == LogicalOperatorType::ORDER_BY ||
-      oper.type() == LogicalOperatorType::JOIN) {
+  if (oper.type() == LogicalOperatorType::UPDATE || oper.type() == LogicalOperatorType::GROUP_BY ||
+      oper.type() == LogicalOperatorType::ORDER_BY || oper.type() == LogicalOperatorType::JOIN) {
     // These operators have no implementation rule in the Cascade planner.
     return false;
   }

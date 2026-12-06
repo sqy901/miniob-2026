@@ -77,13 +77,14 @@ public:
    * @param record    生成的记录数据
    */
   RC make_record(int value_num, const Value *values, Record &record);
+  RC make_updated_record(const Record &old_record, const FieldMeta &field, const Value &value, Record &record);
 
   /**
    * @brief 在当前的表中插入一条记录
    * @details 在表文件和索引中插入关联数据。这里只管在表中插入数据，不关心事务相关操作。
    * @param record[in/out] 传入的数据包含具体的数据，插入成功会通过此字段返回RID
    */
-  RC insert_record(Record &record);
+  RC insert_record(Record &record, const RID *ignore_rid = nullptr);
 
   RC insert_chunk(const Chunk &chunk);
   RC delete_record(const Record &record);
@@ -94,7 +95,7 @@ public:
   RC get_record(const RID &rid, Record &record);
 
   // TODO refactor
-  RC create_index(Trx *trx, const FieldMeta *field_meta, const char *index_name);
+  RC create_index(Trx *trx, const vector<const FieldMeta *> &fields, const char *index_name, bool unique = false);
 
   RC get_record_scanner(RecordScanner *&scanner, Trx *trx, ReadWriteMode mode);
 
@@ -120,9 +121,11 @@ public:
   LobFileHandler *lob_handler() const { return lob_handler_; }
 
   RC sync();
+  RC read_text(const char *record, const FieldMeta &field, Value &value) const;
 
 private:
   RC set_value_to_record(char *record_data, const Value &value, const FieldMeta *field);
+  RC init_lob_handler(const char *base_dir, bool create);
 
 private:
   // RC init_record_handler(const char *base_dir);

@@ -53,20 +53,63 @@ enum class BplusTreeOperationType
  * @brief 属性比较(BplusTree)
  * @ingroup BPlusTree
  */
+struct IndexKeyPart
+{
+  AttrType type;
+  int32_t length;
+};
+
 class AttrComparator
 {
 public:
-  void init(AttrType type, int length)
+  void init(AttrType type, int length, const vector<IndexKeyPart> &parts = {})
   {
     attr_type_   = type;
     attr_length_ = length;
+    parts_ = parts;
   }
 
   int attr_length() const { return attr_length_; }
 
   int operator()(const char *v1, const char *v2) const
   {
-    // TODO: optimized the comparison
+    if (!parts_.empty()) {
+      int offset = 0;
+      for (const IndexKeyPart &part : parts_) {
+        // 0 = NULL/minimum, 1 = value, 2 = upper-bound sentinel.
+        unsigned char flag1 = v1[offset], flag2 = v2[offset];
+        if (flag1 != flag2) {
+          return flag1 < flag2 ? -1 : 1;
+        }
+        if (flag1 == 1) {
+          auto read_value = [&](const char *data) {
+            Value value;
+            if (part.type == AttrType::INTS || part.type == AttrType::DATES) {
+              int32_t number;
+              memcpy(&number, data, sizeof(number));
+              value.set_int(number);
+              value.set_type(part.type);
+            } else if (part.type == AttrType::FLOATS) {
+              float number;
+              memcpy(&number, data, sizeof(number));
+              value.set_float(number);
+            } else {
+              value.set_string(data, part.length);
+            }
+            return value;
+          };
+          // The NULL byte can put numeric payloads at unaligned addresses.
+          Value left = read_value(v1 + offset + 1);
+          Value right = read_value(v2 + offset + 1);
+          int result = left.compare(right);
+          if (result != 0) {
+            return result;
+          }
+        }
+        offset += part.length + 1;
+      }
+      return 0;
+    }
     Value left;
     left.set_type(attr_type_);
     left.set_data(v1, attr_length_);
@@ -79,6 +122,7 @@ public:
 private:
   AttrType attr_type_;
   int      attr_length_;
+  vector<IndexKeyPart> parts_;
 };
 
 /**
@@ -89,7 +133,8 @@ private:
 class KeyComparator
 {
 public:
-  void init(AttrType type, int length) { attr_comparator_.init(type, length); }
+  void init(AttrType type, int length, const vector<IndexKeyPart> &parts = {})
+  { attr_comparator_.init(type, length, parts); }
 
   const AttrComparator &attr_comparator() const { return attr_comparator_; }
 
@@ -126,6 +171,9 @@ public:
 
   string operator()(const char *v) const
   {
+    if (attr_type_ == AttrType::UNDEFINED) {
+      return "<composite key>";
+    }
     Value value(attr_type_, const_cast<char *>(v), attr_length_);
     return value.to_string();
   }
@@ -164,7 +212,7 @@ private:
  * @brief the meta information of bplus tree
  * @ingroup BPlusTree
  * @details this is the first page of bplus tree.
- * only one field can be supported, can you extend it to multi-fields?
+ * Composite descriptors follow the legacy header and are persisted for WAL recovery.
  */
 struct IndexFileHeader
 {
@@ -179,6 +227,21 @@ struct IndexFileHeader
   int32_t  attr_length;        ///< 键值的长度
   int32_t  key_length;         ///< attr length + sizeof(RID)
   AttrType attr_type;          ///< 键值的类型
+
+  // Appended after the legacy header; old single-field files have no marker.
+  static constexpr int32_t COMPOSITE_MAGIC = 0x4d494458;
+  static constexpr int MAX_FIELDS = 32;
+  int32_t composite_magic;
+  int32_t field_count;
+  IndexKeyPart fields[MAX_FIELDS];
+
+  vector<IndexKeyPart> key_parts() const
+  {
+    if (composite_magic != COMPOSITE_MAGIC || field_count <= 0 || field_count > MAX_FIELDS) {
+      return {};
+    }
+    return vector<IndexKeyPart>(fields, fields + field_count);
+  }
 
   const string to_string() const
   {
@@ -446,6 +509,9 @@ private:
  * @brief B+树的实现
  * @ingroup BPlusTree
  */
+int calc_internal_page_capacity(int attr_length);
+int calc_leaf_page_capacity(int attr_length);
+
 class BplusTreeHandler
 {
 public:
@@ -460,9 +526,9 @@ public:
    * @param leaf_max_size 叶子节点最大大小
    */
   RC create(LogHandler &log_handler, BufferPoolManager &bpm, const char *file_name, AttrType attr_type, int attr_length,
-      int internal_max_size = -1, int leaf_max_size = -1);
+      int internal_max_size = -1, int leaf_max_size = -1, const vector<IndexKeyPart> &parts = {});
   RC create(LogHandler &log_handler, DiskBufferPool &buffer_pool, AttrType attr_type, int attr_length,
-      int internal_max_size = -1, int leaf_max_size = -1);
+      int internal_max_size = -1, int leaf_max_size = -1, const vector<IndexKeyPart> &parts = {});
 
   /**
    * @brief 打开一个B+树
@@ -503,6 +569,7 @@ public:
   RC get_entry(const char *user_key, int key_len, list<RID> &rids);
 
   RC sync();
+  RC refresh_after_replay();
 
   /**
    * Check whether current B+ tree is invalid or not.

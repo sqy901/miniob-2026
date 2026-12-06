@@ -44,6 +44,12 @@ const vector<FieldMeta> *MvccTrxKit::trx_fields() const { return &fields_; }
 
 int32_t MvccTrxKit::next_trx_id() { return ++current_trx_id_; }
 
+void MvccTrxKit::advance_trx_id(int32_t trx_id)
+{
+  int32_t current = current_trx_id_.load();
+  while (current < trx_id && !current_trx_id_.compare_exchange_weak(current, trx_id)) {}
+}
+
 int32_t MvccTrxKit::max_trx_id() const { return numeric_limits<int32_t>::max(); }
 
 Trx *MvccTrxKit::create_trx(LogHandler &log_handler)
@@ -63,9 +69,7 @@ Trx *MvccTrxKit::create_trx(LogHandler &log_handler, int32_t trx_id)
   if (trx != nullptr) {
     lock_.lock();
     trxes_.push_back(trx);
-    if (current_trx_id_ < trx_id) {
-      current_trx_id_ = trx_id;
-    }
+    advance_trx_id(trx_id);
     lock_.unlock();
   }
   return trx;
@@ -113,6 +117,11 @@ MvccTrx::~MvccTrx() {}
 
 RC MvccTrx::insert_record(Table *table, Record &record)
 {
+  return insert_record_internal(table, record, nullptr);
+}
+
+RC MvccTrx::insert_record_internal(Table *table, Record &record, const RID *ignore_rid)
+{
   Field begin_field;
   Field end_field;
   trx_fields(table, begin_field, end_field);
@@ -120,7 +129,7 @@ RC MvccTrx::insert_record(Table *table, Record &record)
   begin_field.set_int(record, -trx_id_);
   end_field.set_int(record, trx_kit_.max_trx_id());
 
-  RC rc = table->insert_record(record);
+  RC rc = table->insert_record(record, ignore_rid);
   if (rc != RC::SUCCESS) {
     LOG_WARN("failed to insert record into table. rc=%s", strrc(rc));
     return rc;
@@ -132,6 +141,17 @@ RC MvccTrx::insert_record(Table *table, Record &record)
 
   operations_.push_back(Operation(Operation::Type::INSERT, table, record.rid()));
   return rc;
+}
+
+RC MvccTrx::update_record(Table *table, Record &old_record, Record &new_record)
+{
+  // Preserve the old row version for other transactions. Existing INSERT and
+  // DELETE operations provide commit, rollback and WAL recovery for the pair.
+  RC rc = insert_record_internal(table, new_record, &old_record.rid());
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+  return delete_record(table, old_record);
 }
 
 RC MvccTrx::delete_record(Table *table, Record &record)
@@ -191,7 +211,7 @@ RC MvccTrx::visit_record(Table *table, Record &record, ReadWriteMode mode)
     }
   } else if (begin_xid < 0) {
     // begin xid 小于0说明是刚插入而且没有提交的数据
-    if (-begin_xid == trx_id_) {
+    if (-begin_xid == trx_id_ && end_xid != -trx_id_) {
       rc = RC::SUCCESS;
     } else {
       LOG_TRACE("record invisible. someone is updating this record right now. trx id=%d, begin xid=%d, end xid=%d",
@@ -345,13 +365,15 @@ RC MvccTrx::rollback()
         // 这里也可以不删除，仅仅给数据加个标识位，等垃圾回收器来收割也行
         Record record;
         record.set_rid(rid);
-        if (recovering_) {
+        {
+          // Index rollback always needs the row payload. During recovery also
+          // check whether the row still belongs to this transaction.
           // 恢复的时候，需要额外判断下当前记录是否还是当前事务拥有。是的话才能删除记录
           rc = table->get_record(rid, record);
           if (OB_SUCC(rc)) {
             Field begin_xid_field, end_xid_field;
             trx_fields(table, begin_xid_field, end_xid_field);
-            if (begin_xid_field.get_int(record) != -trx_id_) {
+            if (recovering_ && begin_xid_field.get_int(record) != -trx_id_) {
               continue;
             }
           } else if (RC::RECORD_NOT_EXIST == rc) {
@@ -450,8 +472,10 @@ RC MvccTrx::redo(Db *db, const LogEntry &log_entry)
     } break;
 
     case MvccTrxLogOperation::Type::COMMIT: {
-      // auto *trx_log_record = reinterpret_cast<const MvccTrxCommitLogEntry *>(log_entry.data());
-      // commit_with_trx_id(trx_log_record->commit_trx_id);
+      auto *commit = reinterpret_cast<const MvccTrxCommitLogEntry *>(log_entry.data());
+      // Commit timestamps also consume IDs. A new snapshot must be strictly
+      // newer, otherwise both versions at an UPDATE boundary can be visible.
+      trx_kit_.advance_trx_id(commit->commit_trx_id);
       // 遇到了提交日志，说明前面的记录都已经提交成功了
     } break;
 

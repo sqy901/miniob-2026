@@ -23,6 +23,7 @@ See the Mulan PSL v2 for more details. */
 #include "common/global_context.h"
 #include "storage/common/meta_util.h"
 #include "storage/table/table.h"
+#include "storage/index/index.h"
 #include "storage/table/table_meta.h"
 #include "storage/trx/trx.h"
 #include "storage/clog/disk_log_handler.h"
@@ -321,10 +322,27 @@ RC Db::recover()
   }
 
   IntegratedLogReplayer log_replayer(*buffer_pool_manager_, unique_ptr<LogReplayer>(trx_log_replayer));
+  // Log iteration includes the checkpoint entry to preserve the next LSN, but
+  // that entry must not be replayed (its index file may already be discarded).
+  log_replayer.set_checkpoint_lsn(check_point_lsn_);
   RC                    rc = log_handler_->replay(log_replayer, check_point_lsn_ /*start_lsn*/);
   if (OB_FAIL(rc)) {
     LOG_WARN("failed to replay log. rc=%s", strrc(rc));
     return rc;
+  }
+
+  // Tables are opened before replay. Root creation/splits during replay update
+  // index pages through temporary handlers, so refresh the live cached headers
+  // before undoing unfinished transactions (which also removes index entries).
+  for (const auto &entry : opened_tables_) {
+    Table *table = entry.second;
+    for (int i = 0; i < table->table_meta().index_num(); i++) {
+      Index *index = table->find_index(table->table_meta().index(i)->name());
+      rc = index->refresh_after_replay();
+      if (OB_FAIL(rc)) {
+        return rc;
+      }
+    }
   }
 
   rc = log_handler_->start();

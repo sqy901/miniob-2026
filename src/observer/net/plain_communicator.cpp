@@ -37,53 +37,39 @@ RC PlainCommunicator::read_event(SessionEvent *&event)
   int data_len = 0;
   int read_len = 0;
 
-  const int    max_packet_size = 8192;
-  vector<char> buf(max_packet_size);
+  const int max_packet_size = 1024 * 1024;
+  vector<char> buf(8192);
 
-  // 持续接收消息，直到遇到'\0'。将'\0'遇到的后续数据直接丢弃没有处理，因为目前仅支持一收一发的模式
+  // The protocol remains one request/one response, terminated by NUL.
   while (true) {
-    read_len = ::read(fd_, buf.data() + data_len, max_packet_size - data_len);
+    if (data_len == static_cast<int>(buf.size())) {
+      if (data_len == max_packet_size) {
+        return RC::IOERR_TOO_LONG;
+      }
+      buf.resize(min(max_packet_size, static_cast<int>(buf.size()) * 2));
+    }
+    read_len = ::read(fd_, buf.data() + data_len, buf.size() - data_len);
     if (read_len < 0) {
-      if (errno == EAGAIN) {
+      if (errno == EAGAIN || errno == EINTR) {
         continue;
       }
-      break;
+      return RC::IOERR_READ;
     }
     if (read_len == 0) {
-      break;
+      return RC::IOERR_CLOSE;
     }
-
-    if (read_len + data_len > max_packet_size) {
-      data_len += read_len;
-      break;
-    }
-
-    bool msg_end = false;
+    bool complete = false;
     for (int i = 0; i < read_len; i++) {
-      if (buf[data_len + i] == 0) {
+      if (buf[data_len + i] == '\0') {
         data_len += i + 1;
-        msg_end = true;
+        complete = true;
         break;
       }
     }
-
-    if (msg_end) {
+    if (complete) {
       break;
     }
-
     data_len += read_len;
-  }
-
-  if (data_len > max_packet_size) {
-    LOG_WARN("The length of sql exceeds the limitation %d", max_packet_size);
-    return RC::IOERR_TOO_LONG;
-  }
-  if (read_len == 0) {
-    LOG_INFO("The peer has been closed %s", addr());
-    return RC::IOERR_CLOSE;
-  } else if (read_len < 0) {
-    LOG_ERROR("Failed to read socket of %s, %s", addr(), strerror(errno));
-    return RC::IOERR_READ;
   }
 
   LOG_INFO("receive command(size=%d): %s", data_len, buf.data());

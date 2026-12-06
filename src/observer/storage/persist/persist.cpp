@@ -99,6 +99,18 @@ RC PersistHandler::close_file()
   return rc;
 }
 
+RC PersistHandler::sync()
+{
+  if (file_desc_ < 0) {
+    return RC::FILE_NOT_OPENED;
+  }
+  int result;
+  do {
+    result = fdatasync(file_desc_);
+  } while (result < 0 && errno == EINTR);
+  return result == 0 ? RC::SUCCESS : RC::IOERR_WRITE;
+}
+
 RC PersistHandler::remove_file(const char *file_name)
 {
   RC rc = RC::SUCCESS;

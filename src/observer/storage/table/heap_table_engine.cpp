@@ -36,7 +36,7 @@ HeapTableEngine::~HeapTableEngine()
 
   LOG_INFO("Table has been closed: %s", table_meta_->name());
 }
-RC HeapTableEngine::insert_record(Record &record)
+RC HeapTableEngine::insert_record(Record &record, const RID *ignore_rid)
 {
   RC rc = RC::SUCCESS;
   rc    = record_handler_->insert_record(record.data(), table_meta_->record_size(), &record.rid());
@@ -45,14 +45,9 @@ RC HeapTableEngine::insert_record(Record &record)
     return rc;
   }
 
-  rc = insert_entry_of_indexes(record.data(), record.rid());
+  rc = insert_entry_of_indexes(record.data(), record.rid(), ignore_rid);
   if (rc != RC::SUCCESS) {  // 可能出现了键值重复
-    RC rc2 = delete_entry_of_indexes(record.data(), record.rid(), false /*error_on_not_exists*/);
-    if (rc2 != RC::SUCCESS) {
-      LOG_ERROR("Failed to rollback index data when insert index entries failed. table name=%s, rc=%d:%s",
-                table_meta_->name(), rc2, strrc(rc2));
-    }
-    rc2 = record_handler_->delete_record(&record.rid());
+    RC rc2 = record_handler_->delete_record(&record.rid());
     if (rc2 != RC::SUCCESS) {
       LOG_PANIC("Failed to rollback record data when insert index entries failed. table name=%s, rc=%d:%s",
                 table_meta_->name(), rc2, strrc(rc2));
@@ -77,6 +72,79 @@ RC HeapTableEngine::insert_chunk(const Chunk& chunk)
 RC HeapTableEngine::visit_record(const RID &rid, function<bool(Record &)> visitor)
 {
   return record_handler_->visit_record(rid, visitor);
+}
+
+RC HeapTableEngine::update_record_with_trx(const Record &old_record, const Record &new_record, Trx *)
+{
+  if (old_record.len() != table_meta_->record_size() || new_record.len() != old_record.len()) {
+    return RC::INVALID_ARGUMENT;
+  }
+  const RID &rid = old_record.rid();
+  vector<Index *> changed;
+  for (Index *index : indexes_) {
+    for (const string &name : index->index_meta().fields()) {
+      const FieldMeta *field = table_meta_->field(name.c_str());
+      if (field == nullptr) {
+        return RC::INTERNAL;
+      }
+      const bool old_null = table_meta_->field_is_null(old_record.data(), *field);
+      const bool new_null = table_meta_->field_is_null(new_record.data(), *field);
+      if (old_null != new_null || (!old_null &&
+          memcmp(old_record.data() + field->offset(), new_record.data() + field->offset(), field->len()) != 0)) {
+        changed.push_back(index);
+        break;
+      }
+    }
+  }
+
+  size_t removed = 0, inserted = 0;
+  auto restore_indexes = [&]() {
+    RC result = RC::SUCCESS;
+    while (inserted > 0) {
+      RC rc = changed[--inserted]->delete_entry(new_record.data(), &rid);
+      if (OB_FAIL(rc)) {
+        result = rc;
+      }
+    }
+    while (removed > 0) {
+      RC rc = changed[--removed]->insert_entry(old_record.data(), &rid);
+      if (OB_FAIL(rc)) {
+        result = rc;
+      }
+    }
+    return result;
+  };
+
+  RC rc = RC::SUCCESS;
+  for (; removed < changed.size(); removed++) {
+    rc = changed[removed]->delete_entry(old_record.data(), &rid);
+    if (OB_FAIL(rc)) {
+      break;
+    }
+  }
+  if (OB_SUCC(rc)) {
+    for (; inserted < changed.size(); inserted++) {
+      rc = changed[inserted]->insert_entry(new_record.data(), &rid);
+      if (OB_FAIL(rc)) {
+        break;
+      }
+    }
+  }
+  if (OB_SUCC(rc)) {
+    // visit_record writes an owned copy through the page handler and WAL.
+    rc = record_handler_->visit_record(rid, [&](Record &record) {
+      memcpy(record.data(), new_record.data(), record.len());
+      return true;
+    });
+  }
+  if (OB_FAIL(rc)) {
+    RC undo_rc = restore_indexes();
+    if (OB_FAIL(undo_rc)) {
+      LOG_PANIC("failed to restore indexes after update: %s", strrc(undo_rc));
+      return undo_rc;
+    }
+  }
+  return rc;
 }
 
 RC HeapTableEngine::get_record(const RID &rid, Record &record)
@@ -122,129 +190,113 @@ RC HeapTableEngine::get_chunk_scanner(ChunkFileScanner &scanner, Trx *trx, ReadW
   return rc;
 }
 
-RC HeapTableEngine::create_index(Trx *trx, const FieldMeta *field_meta, const char *index_name)
+RC HeapTableEngine::create_index(
+    Trx *trx, const vector<const FieldMeta *> &fields, const char *index_name, bool unique)
 {
-  if (common::is_blank(index_name) || nullptr == field_meta) {
-    LOG_INFO("Invalid input arguments, table name is %s, index_name is blank or attribute_name is blank", table_meta_->name());
+  if (common::is_blank(index_name) || fields.empty()) {
     return RC::INVALID_ARGUMENT;
   }
-
-  IndexMeta new_index_meta;
-
-  RC rc = new_index_meta.init(index_name, *field_meta);
-  if (rc != RC::SUCCESS) {
-    LOG_INFO("Failed to init IndexMeta in table:%s, index_name:%s, field_name:%s", 
-             table_meta_->name(), index_name, field_meta->name());
+  if (find_index(index_name) != nullptr) {
+    return RC::SCHEMA_INDEX_NAME_REPEAT;
+  }
+  IndexMeta meta;
+  RC rc = meta.init(index_name, fields, unique);
+  if (OB_FAIL(rc)) {
     return rc;
   }
 
-  // 创建索引相关数据
-  BplusTreeIndex *index      = new BplusTreeIndex();
-  string          index_file = table_index_file(db_->path().c_str(), table_meta_->name(), index_name);
-
-  rc = index->create(table_, index_file.c_str(), new_index_meta, *field_meta);
-  if (rc != RC::SUCCESS) {
-    delete index;
-    LOG_ERROR("Failed to create bplus tree index. file name=%s, rc=%d:%s", index_file.c_str(), rc, strrc(rc));
+  auto index = make_unique<BplusTreeIndex>();
+  const string index_file = table_index_file(db_->path().c_str(), table_meta_->name(), index_name);
+  rc = index->create(table_, index_file.c_str(), meta, *fields.front());
+  if (OB_FAIL(rc)) {
     return rc;
   }
-
-  // 遍历当前的所有数据，插入这个索引
-  RecordScanner *scanner = nullptr;
-  rc = get_record_scanner(scanner, trx, ReadWriteMode::READ_ONLY);
-  if (rc != RC::SUCCESS) {
-    LOG_WARN("failed to create scanner while creating index. table=%s, index=%s, rc=%s", 
-             table_meta_->name(), index_name, strrc(rc));
-    return rc;
-  }
-
-  Record record;
-  while (OB_SUCC(rc = scanner->next(record))) {
-    rc = index->insert_entry(record.data(), &record.rid());
-    if (rc != RC::SUCCESS) {
-      LOG_WARN("failed to insert record into index while creating index. table=%s, index=%s, rc=%s",
-               table_meta_->name(), index_name, strrc(rc));
-      return rc;
+  const string meta_file = table_meta_file(db_->path().c_str(), table_meta_->name());
+  const string tmp_file = meta_file + ".tmp";
+  auto populate_and_publish = [&]() -> RC {
+    RecordScanner *raw_scanner = nullptr;
+    RC result = get_record_scanner(raw_scanner, trx, ReadWriteMode::READ_ONLY);
+    unique_ptr<RecordScanner> scanner(raw_scanner);
+    if (OB_FAIL(result)) {
+      return result;
     }
-  }
-  if (RC::RECORD_EOF == rc) {
-    rc = RC::SUCCESS;
-  } else {
-    LOG_WARN("failed to insert record into index while creating index. table=%s, index=%s, rc=%s",
-             table_meta_->name(), index_name, strrc(rc));
-    return rc;
-  }
-  scanner->close_scan();
-  delete scanner;
-  LOG_INFO("inserted all records into new index. table=%s, index=%s", table_meta_->name(), index_name);
-
-  indexes_.push_back(index);
-
-  /// 接下来将这个索引放到表的元数据中
-  TableMeta new_table_meta(*table_meta_);
-  rc = new_table_meta.add_index(new_index_meta);
-  if (rc != RC::SUCCESS) {
-    LOG_ERROR("Failed to add index (%s) on table (%s). error=%d:%s", index_name, table_meta_->name(), rc, strrc(rc));
-    return rc;
-  }
-
-  /// 内存中有一份元数据，磁盘文件也有一份元数据。修改磁盘文件时，先创建一个临时文件，写入完成后再rename为正式文件
-  /// 这样可以防止文件内容不完整
-  // 创建元数据临时文件
-  string  tmp_file = table_meta_file(db_->path().c_str(), table_meta_->name()) + ".tmp";
-  fstream fs;
-  fs.open(tmp_file, ios_base::out | ios_base::binary | ios_base::trunc);
-  if (!fs.is_open()) {
-    LOG_ERROR("Failed to open file for write. file name=%s, errmsg=%s", tmp_file.c_str(), strerror(errno));
-    return RC::IOERR_OPEN;  // 创建索引中途出错，要做还原操作
-  }
-  if (new_table_meta.serialize(fs) < 0) {
-    LOG_ERROR("Failed to dump new table meta to file: %s. sys err=%d:%s", tmp_file.c_str(), errno, strerror(errno));
-    return RC::IOERR_WRITE;
-  }
-  fs.close();
-
-  // 覆盖原始元数据文件
-  string meta_file = table_meta_file(db_->path().c_str(), table_meta_->name());
-
-  int ret = rename(tmp_file.c_str(), meta_file.c_str());
-  if (ret != 0) {
-    LOG_ERROR("Failed to rename tmp meta file (%s) to normal meta file (%s) while creating index (%s) on table (%s). "
-              "system error=%d:%s",
-              tmp_file.c_str(), meta_file.c_str(), index_name, table_meta_->name(), errno, strerror(errno));
-    return RC::IOERR_WRITE;
-  }
-
-  table_meta_->swap(new_table_meta);
-
-  LOG_INFO("Successfully added a new index (%s) on the table (%s)", index_name, table_meta_->name());
-  return rc;
-}
-
-RC HeapTableEngine::insert_entry_of_indexes(const char *record, const RID &rid)
-{
-  RC rc = RC::SUCCESS;
-  for (Index *index : indexes_) {
-    rc = index->insert_entry(record, &rid);
-    if (rc != RC::SUCCESS) {
-      break;
-    }
-  }
-  return rc;
-}
-
-RC HeapTableEngine::delete_entry_of_indexes(const char *record, const RID &rid, bool error_on_not_exists)
-{
-  RC rc = RC::SUCCESS;
-  for (Index *index : indexes_) {
-    rc = index->delete_entry(record, &rid);
-    if (rc != RC::SUCCESS) {
-      if (rc != RC::RECORD_INVALID_KEY || !error_on_not_exists) {
+    Record record;
+    while (OB_SUCC(result = scanner->next(record))) {
+      result = index->insert_entry(record.data(), &record.rid());
+      if (OB_FAIL(result)) {
         break;
       }
     }
+    scanner->close_scan();
+    scanner.reset();
+    if (result != RC::RECORD_EOF) {
+      return result;
+    }
+    result = index->sync();
+    if (OB_FAIL(result)) {
+      return result;
+    }
+
+    TableMeta new_meta(*table_meta_);
+    result = new_meta.add_index(meta);
+    if (OB_FAIL(result)) {
+      return result;
+    }
+    fstream fs(tmp_file, ios_base::out | ios_base::binary | ios_base::trunc);
+    if (!fs.is_open()) {
+      return RC::IOERR_OPEN;
+    }
+    if (new_meta.serialize(fs) < 0) {
+      return RC::IOERR_WRITE;
+    }
+    fs.flush();
+    if (!fs.good()) {
+      return RC::IOERR_WRITE;
+    }
+    fs.close();
+    if (rename(tmp_file.c_str(), meta_file.c_str()) != 0) {
+      return RC::IOERR_WRITE;
+    }
+    table_meta_->swap(new_meta);
+    indexes_.push_back(index.release());
+    return RC::SUCCESS;
+  };
+  rc = populate_and_publish();
+  if (OB_FAIL(rc)) {
+    // Duplicate existing data must leave neither an active index nor an
+    // orphan file that prevents retrying CREATE INDEX with the same name.
+    index.reset();
+    remove(index_file.c_str());
+    remove(tmp_file.c_str());
+    // The failed build may already have emitted physical WAL. Advance the
+    // checkpoint after flushing live tables so recovery never replays entries
+    // for the discarded index file.
+    RC cleanup_rc = db_->sync();
+    if (OB_FAIL(cleanup_rc)) {
+      return cleanup_rc;
+    }
   }
   return rc;
+}
+
+RC HeapTableEngine::insert_entry_of_indexes(const char *record, const RID &rid, const RID *ignore_rid)
+{
+  for (size_t i = 0; i < indexes_.size(); i++) {
+    RC rc = indexes_[i]->insert_entry(record, &rid, ignore_rid);
+    if (OB_FAIL(rc)) {
+      // Undo only indexes that were actually inserted. A missing entry in a
+      // later index must not interrupt cleanup of an earlier successful one.
+      while (i > 0) {
+        RC undo_rc = indexes_[--i]->delete_entry(record, &rid);
+        if (OB_FAIL(undo_rc)) {
+          LOG_PANIC("failed to undo index insert: %s", strrc(undo_rc));
+          return undo_rc;
+        }
+      }
+      return rc;
+    }
+  }
+  return RC::SUCCESS;
 }
 
 RC HeapTableEngine::sync()

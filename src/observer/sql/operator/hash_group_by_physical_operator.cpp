@@ -31,16 +31,18 @@ size_t HashGroupByPhysicalOperator::KeyHash::operator()(const GroupKey &key) con
   for (const Value &value : key) {
     size_t component = static_cast<size_t>(value.attr_type());
     switch (value.attr_type()) {
+      case AttrType::DATES:
       case AttrType::INTS: component = std::hash<int>{}(value.get_int()); break;
       case AttrType::FLOATS: {
         const float number = value.get_float();
         component = std::isnan(number) ? 0 : std::hash<float>{}(number == 0 ? 0.0f : number);
       } break;
       case AttrType::CHARS:
+      case AttrType::TEXTS:
         component = std::hash<std::string_view>{}(std::string_view(value.data(), value.length()));
         break;
       default:
-        // NULL and future comparable types (e.g. DATE) use a type-level
+        // NULL and future comparable types use a type-level
         // hash. The equality check still compares their original values.
         break;
     }

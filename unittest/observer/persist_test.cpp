@@ -13,8 +13,12 @@ See the Mulan PSL v2 for more details. */
 //
 
 #include "storage/persist/persist.h"
+#include "storage/record/lob_handler.h"
+#include "common/value.h"
 #include "gtest/gtest.h"
 #include <string.h>
+#include <thread>
+#include <vector>
 
 const int MAX_LEN = 50;
 
@@ -129,6 +133,79 @@ TEST(test_persist, test_persist_file_io)
   rc = persist_handler.remove_file();
   ASSERT_EQ(rc, RC::SUCCESS);
   ASSERT_EQ(access(file_name_1.c_str(), F_OK), -1);
+}
+
+TEST(test_persist, text_payload_reopen_and_truncated_read)
+{
+  const char *path = "test_text_payload.lob";
+  remove(path);
+  LobFileHandler lob;
+  ASSERT_EQ(lob.create_file(path), RC::SUCCESS);
+  const std::string body(MAX_TEXT_LENGTH, 'x');
+  int64_t offset = -1;
+  ASSERT_EQ(lob.insert_data(offset, body.size(), body.data()), RC::SUCCESS);
+  ASSERT_EQ(offset, 0);
+  ASSERT_EQ(lob.insert_data(offset, MAX_TEXT_LENGTH + 1, body.data()), RC::INVALID_ARGUMENT);
+  ASSERT_EQ(lob.close_file(), RC::SUCCESS);
+  LobFileHandler reopened;
+  ASSERT_EQ(reopened.open_file(path), RC::SUCCESS);
+  std::string actual(body.size(), '\0');
+  ASSERT_EQ(reopened.get_data(0, actual.size(), actual.data()), RC::SUCCESS);
+  ASSERT_EQ(actual, body);
+  ASSERT_EQ(reopened.get_data(1, actual.size(), actual.data()), RC::IOERR_READ);
+  ASSERT_EQ(reopened.get_data(-1, 1, actual.data()), RC::INVALID_ARGUMENT);
+  ASSERT_EQ(reopened.insert_data(offset, 0, nullptr), RC::SUCCESS);
+  ASSERT_EQ(reopened.get_data(offset, 0, nullptr), RC::SUCCESS);
+  ASSERT_EQ(reopened.close_file(), RC::SUCCESS);
+  ASSERT_EQ(remove(path), 0);
+}
+
+TEST(test_persist, text_payload_concurrent_append_and_read)
+{
+  const char *path = "test_text_concurrent.lob";
+  remove(path);
+  LobFileHandler lob;
+  ASSERT_EQ(lob.create_file(path), RC::SUCCESS);
+  std::vector<std::thread> workers;
+  for (int i = 0; i < 4; i++) {
+    workers.emplace_back([&, i] {
+      const std::string body(MAX_TEXT_LENGTH, 'a' + i);
+      for (int n = 0; n < 8; n++) {
+        int64_t offset = -1;
+        ASSERT_EQ(lob.insert_data(offset, body.size(), body.data()), RC::SUCCESS);
+        std::string actual(body.size(), '\0');
+        ASSERT_EQ(lob.get_data(offset, actual.size(), actual.data()), RC::SUCCESS);
+        ASSERT_EQ(actual, body);
+      }
+    });
+  }
+  for (auto &worker : workers) {
+    worker.join();
+  }
+  ASSERT_EQ(lob.close_file(), RC::SUCCESS);
+  ASSERT_EQ(remove(path), 0);
+}
+
+TEST(test_persist, text_value_owns_copied_and_cast_strings)
+{
+  const std::string body(MAX_TEXT_LENGTH, 'v');
+  Value input(body.c_str()), text;
+  ASSERT_EQ(Value::cast_to(input, AttrType::TEXTS, text), RC::SUCCESS);
+  Value copy(text), assigned;
+  assigned.set_value(text);
+  input.reset();
+  text.reset();
+  ASSERT_EQ(copy.attr_type(), AttrType::TEXTS);
+  ASSERT_EQ(copy.get_string(), body);
+  ASSERT_EQ(assigned.get_string(), body);
+  ASSERT_NE(copy.data(), assigned.data());
+  Value moved(std::move(copy)), chars;
+  ASSERT_EQ(Value::cast_to(moved, AttrType::CHARS, chars), RC::SUCCESS);
+  moved.reset();
+  ASSERT_EQ(chars.get_string(), body);
+  ASSERT_EQ(assigned.compare(chars), 0);
+  assigned.set_null();
+  ASSERT_TRUE(assigned.is_null());
 }
 
 int main(int argc, char **argv)

@@ -36,7 +36,7 @@ public:
 
   RC close() { return RC::UNIMPLEMENTED; }
 
-  RC insert_entry(const char *record, const RID *rid) override { return RC::UNIMPLEMENTED; };
+  RC insert_entry(const char *record, const RID *rid, const RID *ignore_rid = nullptr) override { return RC::UNIMPLEMENTED; };
   RC delete_entry(const char *record, const RID *rid) override { return RC::UNIMPLEMENTED; };
 
   RC sync() override { return RC::UNIMPLEMENTED; };

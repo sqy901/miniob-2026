@@ -18,6 +18,7 @@ See the Mulan PSL v2 for more details. */
 #include "common/global_context.h"
 #include "storage/table/table_meta.h"
 #include "storage/trx/trx.h"
+#include "storage/record/lob_handler.h"
 #include "json/json.h"
 
 static const Json::StaticString FIELD_TABLE_ID("table_id");
@@ -84,15 +85,22 @@ RC TableMeta::init(int32_t table_id, const char *name, const vector<FieldMeta> *
 
   for (size_t i = 0; i < attributes.size(); i++) {
     const AttrInfoSqlNode &attr_info = attributes[i];
+    // TEXT stores an immutable external payload reference in the fixed-size row.
+    if (attr_info.type == AttrType::TEXTS &&
+        (storage_format != StorageFormat::ROW_FORMAT || storage_engine != StorageEngine::HEAP)) {
+      return RC::UNIMPLEMENTED;
+    }
+    const int field_length = attr_info.type == AttrType::TEXTS
+        ? static_cast<int>(sizeof(TextReference)) : attr_info.length;
     // `i` is the col_id of fields[i]
     rc = fields_[i + trx_field_num].init(
-      attr_info.name.c_str(), attr_info.type, field_offset, attr_info.length, true /*visible*/, i, attr_info.nullable);
+      attr_info.name.c_str(), attr_info.type, field_offset, field_length, true /*visible*/, i, attr_info.nullable);
     if (OB_FAIL(rc)) {
       LOG_ERROR("Failed to init field meta. table name=%s, field name: %s", name, attr_info.name.c_str());
       return rc;
     }
 
-    field_offset += attr_info.length;
+    field_offset += field_length;
   }
 
   primary_keys_ = primary_keys;
@@ -200,12 +208,16 @@ const IndexMeta *TableMeta::index(const char *name) const
 
 const IndexMeta *TableMeta::find_index_by_field(const char *field) const
 {
+  const IndexMeta *prefix = nullptr;
   for (const IndexMeta &index : indexes_) {
     if (0 == strcmp(index.field(), field)) {
-      return &index;
+      if (index.fields().size() == 1) {
+        return &index;
+      }
+      prefix = &index;
     }
   }
-  return nullptr;
+  return prefix;
 }
 
 const IndexMeta *TableMeta::index(int i) const { return &indexes_[i]; }

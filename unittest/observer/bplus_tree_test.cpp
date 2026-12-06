@@ -14,6 +14,8 @@ See the Mulan PSL v2 for more details. */
 
 #include <iostream>
 #include <list>
+#include <algorithm>
+#include <tuple>
 #include <filesystem>
 
 #include "common/log/log.h"
@@ -826,6 +828,83 @@ TEST(test_bplus_tree, test_bplus_tree_insert)
   handler = nullptr;
 }
 
+TEST(CompositeIndex, split_merge_reopen)
+{
+  const char *file = "composite-index.btree";
+  filesystem::remove(file);
+  VacuousLogHandler log;
+  BufferPoolManager bpm;
+  ASSERT_EQ(RC::SUCCESS, bpm.init(make_unique<VacuousDoubleWriteBuffer>()));
+  vector<IndexKeyPart> parts{{AttrType::INTS, 4}, {AttrType::FLOATS, 4},
+      {AttrType::CHARS, 8}, {AttrType::DATES, 4}};
+  constexpr int length = 24;
+  BplusTreeHandler tree;
+  ASSERT_EQ(RC::SUCCESS, tree.create(log, bpm, file, AttrType::UNDEFINED, length, ORDER, ORDER, parts));
+  vector<string> keys;
+  vector<int> sorted;
+  for (int i = 0; i < 200; i++) {
+    string key(length, '\0');
+    int a = i % 11 - 5, date = 20240229;
+    float b = (i - 100) / 4.0f;
+    key[0] = key[10] = key[19] = 1;
+    key[5] = i % 9 == 0 ? 0 : 1;
+    memcpy(&key[1], &a, 4);
+    memcpy(&key[6], &b, 4);
+    string c = std::to_string(i);
+    memcpy(&key[11], c.data(), c.size());
+    memcpy(&key[20], &date, 4);
+    keys.push_back(key);
+    sorted.push_back(i);
+  }
+  // std::tuple supplies an independent expected ordering, including NULL.
+  std::sort(sorted.begin(), sorted.end(), [](int i, int j) {
+    auto tuple_for = [](int n) {
+      return std::make_tuple(n % 11 - 5, n % 9 != 0,
+          n % 9 == 0 ? 0.0f : (n - 100) / 4.0f, std::to_string(n));
+    };
+    return tuple_for(i) < tuple_for(j);
+  });
+  for (int n = 0; n < 200; n++) {
+    int i = n * 37 % 200;
+    RID rid(1, i);
+    ASSERT_EQ(RC::SUCCESS, tree.insert_entry(keys[i].data(), &rid));
+  }
+  ASSERT_TRUE(tree.validate_tree());
+  {
+    BplusTreeScanner scanner(tree);
+    ASSERT_EQ(RC::SUCCESS, scanner.open(nullptr, 0, true, nullptr, 0, true));
+    for (int i : sorted) {
+      RID rid;
+      ASSERT_EQ(RC::SUCCESS, scanner.next_entry(rid));
+      ASSERT_EQ(i, rid.slot_num);
+    }
+    RID rid;
+    ASSERT_EQ(RC::RECORD_EOF, scanner.next_entry(rid));
+  }
+  ASSERT_EQ(RC::SUCCESS, tree.sync());
+  ASSERT_EQ(RC::SUCCESS, tree.close());
+  BplusTreeHandler reopened;
+  ASSERT_EQ(RC::SUCCESS, reopened.open(log, bpm, file));
+  ASSERT_TRUE(reopened.validate_tree());
+  for (int i = 0; i < 200; i++) {
+    list<RID> found;
+    ASSERT_EQ(RC::SUCCESS, reopened.get_entry(keys[i].data(), length, found));
+    ASSERT_EQ(1UL, found.size());
+    ASSERT_EQ(i, found.front().slot_num);
+  }
+  for (int n = 0; n < 200; n++) {
+    int i = n * 71 % 200;
+    RID rid(1, i);
+    ASSERT_EQ(RC::SUCCESS, reopened.delete_entry(keys[i].data(), &rid));
+    if (n % 15 == 0) {
+      ASSERT_TRUE(reopened.validate_tree());
+    }
+  }
+  ASSERT_TRUE(reopened.is_empty());
+  ASSERT_EQ(RC::SUCCESS, reopened.close());
+  filesystem::remove(file);
+}
+
 int main(int argc, char **argv)
 {
 
@@ -835,7 +914,9 @@ int main(int argc, char **argv)
   // 调用RUN_ALL_TESTS()运行所有测试用例
   // main函数返回RUN_ALL_TESTS()的运行结果
 
-  LoggerFactory::init_default("test.log", LOG_LEVEL_TRACE);
+  // Repeated tree validation generates gigabytes of per-frame TRACE output.
+  // Keep warnings and errors while preserving every validation assertion.
+  LoggerFactory::init_default("test.log", LOG_LEVEL_WARN);
   int rc = RUN_ALL_TESTS();
 
   return rc;

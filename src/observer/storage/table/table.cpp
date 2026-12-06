@@ -106,6 +106,11 @@ RC Table::create(Db *db, int32_t table_id, const char *path, const char *name, c
     return rc;
   }
 
+  rc = init_lob_handler(base_dir, true);
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+
   if (table_meta_.storage_engine() == StorageEngine::HEAP) {
     engine_ = make_unique<HeapTableEngine>(&table_meta_, db_, this);
   } else if (table_meta_.storage_engine() == StorageEngine::LSM) {
@@ -153,6 +158,11 @@ RC Table::open(Db *db, const char *meta_file, const char *base_dir)
   // }
   RC rc = RC::SUCCESS;
 
+  rc = init_lob_handler(base_dir, false);
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+
   if (table_meta_.storage_engine() == StorageEngine::HEAP) {
     engine_ = make_unique<HeapTableEngine>(&table_meta_, db_, this);
   }  else if (table_meta_.storage_engine() == StorageEngine::LSM) {
@@ -172,9 +182,48 @@ RC Table::open(Db *db, const char *meta_file, const char *base_dir)
   return rc;
 }
 
-RC Table::insert_record(Record &record)
+RC Table::init_lob_handler(const char *base_dir, bool create)
 {
-  return engine_->insert_record(record);
+  bool has_text = false;
+  for (int i = table_meta_.sys_field_num(); i < table_meta_.field_num(); i++) {
+    has_text |= table_meta_.field(i)->type() == AttrType::TEXTS;
+  }
+  if (!has_text) {
+    return RC::SUCCESS;
+  }
+  const string path = table_lob_file(base_dir, name());
+  auto handler = make_unique<LobFileHandler>();
+  RC rc = create ? handler->create_file(path.c_str()) : handler->open_file(path.c_str());
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+  lob_handler_ = handler.release();
+  return RC::SUCCESS;
+}
+
+RC Table::read_text(const char *record, const FieldMeta &field, Value &value) const
+{
+  if (lob_handler_ == nullptr || field.type() != AttrType::TEXTS || field.len() != sizeof(TextReference)) {
+    return RC::INTERNAL;
+  }
+  TextReference reference;
+  memcpy(&reference, record + field.offset(), sizeof(reference));
+  if (reference.offset < 0 || reference.length < 0 || reference.length > MAX_TEXT_LENGTH) {
+    return RC::INTERNAL;
+  }
+  string data(reference.length, '\0');
+  RC rc = lob_handler_->get_data(reference.offset, reference.length, data.data());
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+  value.set_string(data.c_str(), static_cast<int>(data.size()));
+  value.set_type(AttrType::TEXTS);
+  return RC::SUCCESS;
+}
+
+RC Table::insert_record(Record &record, const RID *ignore_rid)
+{
+  return engine_->insert_record(record, ignore_rid);
 }
 
 RC Table::insert_chunk(const Chunk& chunk)
@@ -253,6 +302,18 @@ RC Table::make_record(int value_num, const Value *values, Record &record)
   return RC::SUCCESS;
 }
 
+RC Table::make_updated_record(const Record &old_record, const FieldMeta &field, const Value &value, Record &record)
+{
+  RC rc = record.copy_data(old_record.data(), old_record.len());
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+  record.set_rid(old_record.rid());
+  // Clear a shorter string's previous bytes without touching other NULL bits.
+  memset(record.data() + field.offset(), 0, field.len());
+  return set_value_to_record(record.data(), value, &field);
+}
+
 RC Table::set_value_to_record(char *record_data, const Value &value, const FieldMeta *field)
 {
   // UPDATE integration: call this after casting non-NULL input to field->type().
@@ -266,6 +327,20 @@ RC Table::set_value_to_record(char *record_data, const Value &value, const Field
     return RC::SUCCESS;
   }
   table_meta_.set_field_null(record_data, *field, false);
+  if (field->type() == AttrType::TEXTS) {
+    if (lob_handler_ == nullptr || !is_string_type(value.attr_type())) {
+      return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+    }
+    TextReference reference;
+    reference.length = min(value.length(), MAX_TEXT_LENGTH);
+    RC rc = lob_handler_->insert_data(reference.offset, reference.length, value.data());
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+    // Never overwrite an old body: readers and rollback may still need it.
+    memcpy(record_data + field->offset(), &reference, sizeof(reference));
+    return RC::SUCCESS;
+  }
   // DATE integration: a non-NULL date follows the team's typed Value payload
   // and its FieldMeta length. The bitmap stores no type-specific encoding.
   size_t       copy_len = field->len();
@@ -289,9 +364,9 @@ RC Table::get_chunk_scanner(ChunkFileScanner &scanner, Trx *trx, ReadWriteMode m
   return engine_->get_chunk_scanner(scanner, trx, mode);
 }
 
-RC Table::create_index(Trx *trx, const FieldMeta *field_meta, const char *index_name)
+RC Table::create_index(Trx *trx, const vector<const FieldMeta *> &fields, const char *index_name, bool unique)
 {
-  return engine_->create_index(trx, field_meta, index_name);
+  return engine_->create_index(trx, fields, index_name, unique);
 }
 
 RC Table::delete_record(const Record &record)
@@ -310,5 +385,11 @@ Index *Table::find_index_by_field(const char *field_name) const
 
 RC Table::sync()
 {
+  if (lob_handler_ != nullptr) {
+    RC rc = lob_handler_->sync();
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+  }
   return engine_->sync();
 }

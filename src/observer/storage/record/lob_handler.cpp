@@ -26,19 +26,55 @@ RC LobFileHandler::open_file(const char *file_name)
   return RC::INTERNAL;
 }
 
+RC LobFileHandler::close_file()
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return file_.close_file();
+}
+
+RC LobFileHandler::sync()
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return file_.sync();
+}
+
 RC LobFileHandler::insert_data(int64_t &offset, int64_t length, const char *data)
 {
-  RC       rc         = RC::SUCCESS;
-  int64_t  out_size   = 0;
-  int64_t end_offset = 0;
-  rc                  = file_.append(length, data, &out_size, &end_offset);
+  if (length < 0 || length > MAX_TEXT_LENGTH || (length > 0 && data == nullptr)) {
+    return RC::INVALID_ARGUMENT;
+  }
+  offset = 0;
+  if (length == 0) {
+    return RC::SUCCESS;
+  }
+  // PersistHandler uses seek + write/read; serialize these operations per file.
+  std::lock_guard<std::mutex> lock(mutex_);
+  int64_t written = 0;
+  RC rc = file_.append(static_cast<int>(length), data, &written, &offset);
   if (OB_FAIL(rc)) {
     return rc;
   }
-  if (out_size != length) {
+  if (written != length) {
     return RC::IOERR_WRITE;
   }
-  offset = end_offset;
+  // A row's WAL can reach disk immediately after this call. Its immutable
+  // external payload must be durable first, including across MVCC rollback.
+  return file_.sync();
+}
 
-  return rc;
+RC LobFileHandler::get_data(int64_t offset, int64_t length, char *data)
+{
+  if (offset < 0 || length < 0 || length > MAX_TEXT_LENGTH || (length > 0 && data == nullptr)) {
+    return RC::INVALID_ARGUMENT;
+  }
+  if (length == 0) {
+    return RC::SUCCESS;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  int64_t read = 0;
+  RC rc = file_.read_at(offset, static_cast<int>(length), data, &read);
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+  return read == length ? RC::SUCCESS : RC::IOERR_READ;
 }

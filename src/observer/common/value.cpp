@@ -39,7 +39,8 @@ Value::Value(const Value &other)
   this->length_    = other.length_;
   this->own_data_  = other.own_data_;
   switch (this->attr_type_) {
-    case AttrType::CHARS: {
+    case AttrType::CHARS:
+    case AttrType::TEXTS: {
       set_string_from_other(other);
     } break;
 
@@ -69,7 +70,8 @@ Value &Value::operator=(const Value &other)
   this->length_    = other.length_;
   this->own_data_  = other.own_data_;
   switch (this->attr_type_) {
-    case AttrType::CHARS: {
+    case AttrType::CHARS:
+    case AttrType::TEXTS: {
       set_string_from_other(other);
     } break;
 
@@ -99,6 +101,7 @@ void Value::reset()
 {
   switch (attr_type_) {
     case AttrType::CHARS:
+    case AttrType::TEXTS:
       if (own_data_ && value_.pointer_value_ != nullptr) {
         delete[] value_.pointer_value_;
         value_.pointer_value_ = nullptr;
@@ -121,8 +124,16 @@ void Value::set_null()
 void Value::set_data(char *data, int length)
 {
   switch (attr_type_) {
-    case AttrType::CHARS: {
+    case AttrType::CHARS:
+    case AttrType::TEXTS: {
+      const AttrType type = attr_type_;
       set_string(data, length);
+      attr_type_ = type;
+    } break;
+    case AttrType::DATES: {
+      // A DATE may follow an odd-length CHAR field in a packed row.
+      memcpy(&value_.int_value_, data, sizeof(value_.int_value_));
+      length_ = sizeof(value_.int_value_);
     } break;
     case AttrType::INTS: {
       value_.int_value_ = *(int *)data;
@@ -148,6 +159,14 @@ void Value::set_int(int val)
   attr_type_        = AttrType::INTS;
   value_.int_value_ = val;
   length_           = sizeof(val);
+}
+
+void Value::set_date(int yyyymmdd)
+{
+  reset();
+  attr_type_ = AttrType::DATES;
+  value_.int_value_ = yyyymmdd;
+  length_ = sizeof(yyyymmdd);
 }
 
 void Value::set_float(float val)
@@ -205,14 +224,18 @@ void Value::set_value(const Value &value)
     case AttrType::NULLS: {
       set_null();
     } break;
+    case AttrType::DATES: {
+      set_date(value.get_int());
+    } break;
     case AttrType::INTS: {
       set_int(value.get_int());
     } break;
     case AttrType::FLOATS: {
       set_float(value.get_float());
     } break;
-    case AttrType::CHARS: {
-      set_string(value.get_string().c_str());
+    case AttrType::CHARS:
+    case AttrType::TEXTS: {
+      *this = value;
     } break;
     case AttrType::BOOLEANS: {
       set_boolean(value.get_boolean());
@@ -225,7 +248,7 @@ void Value::set_value(const Value &value)
 
 void Value::set_string_from_other(const Value &other)
 {
-  ASSERT(attr_type_ == AttrType::CHARS, "attr type is not CHARS");
+  ASSERT(is_string_type(attr_type_), "attr type is not a string");
   value_.pointer_value_ = other.value_.pointer_value_;
   if (own_data_ && other.value_.pointer_value_ != nullptr) {
     this->value_.pointer_value_ = new char[this->length_ + 1];
@@ -237,7 +260,8 @@ void Value::set_string_from_other(const Value &other)
 char *Value::data() const
 {
   switch (attr_type_) {
-    case AttrType::CHARS: {
+    case AttrType::CHARS:
+    case AttrType::TEXTS: {
       return value_.pointer_value_;
     } break;
     default: {
@@ -289,7 +313,8 @@ int Value::get_int() const
 {
   if (is_null()) { return 0; }
   switch (attr_type_) {
-    case AttrType::CHARS: {
+    case AttrType::CHARS:
+    case AttrType::TEXTS: {
       try {
         return (int)(stol(value_.pointer_value_));
       } catch (exception const &ex) {
@@ -297,6 +322,7 @@ int Value::get_int() const
         return 0;
       }
     }
+    case AttrType::DATES:
     case AttrType::INTS: {
       return value_.int_value_;
     }
@@ -318,7 +344,8 @@ float Value::get_float() const
 {
   if (is_null()) { return 0.0; }
   switch (attr_type_) {
-    case AttrType::CHARS: {
+    case AttrType::CHARS:
+    case AttrType::TEXTS: {
       try {
         return stof(value_.pointer_value_);
       } catch (exception const &ex) {
@@ -347,7 +374,7 @@ string Value::get_string() const { return this->to_string(); }
 
 string_t Value::get_string_t() const
 {
-  ASSERT(attr_type_ == AttrType::CHARS, "attr type is not CHARS");
+  ASSERT(is_string_type(attr_type_), "attr type is not a string");
   return string_t(value_.pointer_value_, length_);
 }
 
@@ -355,7 +382,8 @@ bool Value::get_boolean() const
 {
   if (is_null()) { return false; }
   switch (attr_type_) {
-    case AttrType::CHARS: {
+    case AttrType::CHARS:
+    case AttrType::TEXTS: {
       try {
         float val = stof(value_.pointer_value_);
         if (val >= EPSILON || val <= -EPSILON) {

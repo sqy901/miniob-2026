@@ -41,6 +41,7 @@ public:
 
 public:
   int32_t next_trx_id();
+  void advance_trx_id(int32_t trx_id);
 
 public:
   int32_t max_trx_id() const;
@@ -73,7 +74,7 @@ public:
 
   RC insert_record(Table *table, Record &record) override;
   RC delete_record(Table *table, Record &record) override;
-  RC update_record(Table *table, Record &old_record, Record &new_record) override { return RC::UNIMPLEMENTED; };
+  RC update_record(Table *table, Record &old_record, Record &new_record) override;
 
   /**
    * @brief 当访问到某条数据时，使用此函数来判断是否可见，或者是否有访问冲突
@@ -96,6 +97,7 @@ public:
   int32_t id() const override { return trx_id_; }
 
 private:
+  RC insert_record_internal(Table *table, Record &record, const RID *ignore_rid);
   RC   commit_with_trx_id(int32_t commit_id);
   void trx_fields(Table *table, Field &begin_xid_field, Field &end_xid_field) const;
 
