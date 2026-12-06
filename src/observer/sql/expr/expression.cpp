@@ -23,9 +23,48 @@ See the Mulan PSL v2 for more details. */
 
 using namespace std;
 
+namespace {
+
+thread_local vector<const Tuple *> g_outer_tuples;
+
+class OuterTupleScope
+{
+public:
+  explicit OuterTupleScope(const Tuple *tuple) : active_(tuple != nullptr)
+  {
+    if (active_) {
+      g_outer_tuples.push_back(tuple);
+    }
+  }
+  ~OuterTupleScope()
+  {
+    if (active_) {
+      g_outer_tuples.pop_back();
+    }
+  }
+
+  OuterTupleScope(const OuterTupleScope &)            = delete;
+  OuterTupleScope &operator=(const OuterTupleScope &) = delete;
+
+private:
+  bool active_ = false;
+};
+
+}  // namespace
+
 RC FieldExpr::get_value(const Tuple &tuple, Value &value) const
 {
-  return tuple.find_cell(TupleCellSpec(table_name(), field_name()), value);
+  TupleCellSpec spec(table_name(), field_name());
+  RC            rc = tuple.find_cell(spec, value);
+  if (rc != RC::NOTFOUND) {
+    return rc;
+  }
+  for (auto it = g_outer_tuples.rbegin(); it != g_outer_tuples.rend(); ++it) {
+    if (*it != nullptr && (*it)->find_cell(spec, value) == RC::SUCCESS) {
+      return RC::SUCCESS;
+    }
+  }
+  return rc;
 }
 
 bool FieldExpr::equal(const Expression &other) const
@@ -267,7 +306,7 @@ RC ComparisonExpr::get_value(const Tuple &tuple, Value &value) const
 
     auto         *sub_query = static_cast<SubQueryExpr *>(right_.get());
     vector<Value> right_values;
-    rc = sub_query->evaluate(right_values);
+    rc = sub_query->evaluate(right_values, &tuple);
     if (OB_FAIL(rc)) {
       LOG_WARN("failed to evaluate subquery for IN/NOT IN. rc=%s", strrc(rc));
       return rc;
@@ -758,7 +797,7 @@ void SubQueryExpr::set_select_stmt(unique_ptr<SelectStmt> select_stmt, AttrType 
   value_length_ = value_length;
 }
 
-RC SubQueryExpr::evaluate(vector<Value> &results) const
+RC SubQueryExpr::evaluate(vector<Value> &results, const Tuple *outer_tuple) const
 {
   results.clear();
   if (physical_oper_ == nullptr) {
@@ -768,6 +807,8 @@ RC SubQueryExpr::evaluate(vector<Value> &results) const
     results = cached_results_;
     return RC::SUCCESS;
   }
+
+  OuterTupleScope outer_scope(correlated_ ? outer_tuple : nullptr);
 
   Session *session = Session::current_session();
   Trx     *trx     = session != nullptr ? session->current_trx() : nullptr;
@@ -816,7 +857,7 @@ RC SubQueryExpr::evaluate(vector<Value> &results) const
 RC SubQueryExpr::get_value(const Tuple &tuple, Value &value) const
 {
   vector<Value> results;
-  RC            rc = evaluate(results);
+  RC            rc = evaluate(results, &tuple);
   if (OB_FAIL(rc)) {
     return rc;
   }

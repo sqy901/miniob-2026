@@ -156,25 +156,42 @@ RC ExpressionBinder::bind_unbound_field_expression(
   const char *field_name = unbound_field_expr->field_name();
 
   Table *table = nullptr;
+  const BinderContext *matched_ctx = nullptr;
   if (is_blank(table_name)) {
-    for (Table *candidate : context_.query_tables()) {
-      if (candidate->table_meta().field(field_name) != nullptr) {
-        if (table != nullptr) {
-          LOG_INFO("ambiguous field: %s", field_name);
-          return RC::INVALID_ARGUMENT;
+    for (const BinderContext *ctx = &context_; ctx != nullptr; ctx = ctx->parent()) {
+      for (Table *candidate : ctx->query_tables()) {
+        if (candidate->table_meta().field(field_name) != nullptr) {
+          if (table != nullptr) {
+            LOG_INFO("ambiguous field: %s", field_name);
+            return RC::INVALID_ARGUMENT;
+          }
+          table = candidate;
+          matched_ctx = ctx;
         }
-        table = candidate;
+      }
+      if (table != nullptr) {
+        break;
       }
     }
     if (table == nullptr) {
       return RC::SCHEMA_FIELD_MISSING;
     }
   } else {
-    table = context_.find_table(table_name);
+    for (const BinderContext *ctx = &context_; ctx != nullptr; ctx = ctx->parent()) {
+      table = ctx->find_table(table_name);
+      if (table != nullptr) {
+        matched_ctx = ctx;
+        break;
+      }
+    }
     if (nullptr == table) {
       LOG_INFO("no such table in from list: %s", table_name);
       return RC::SCHEMA_TABLE_NOT_EXIST;
     }
+  }
+
+  if (matched_ctx != nullptr) {
+    context_.record_referenced_depth(matched_ctx->depth());
   }
 
   if (0 == strcmp(field_name, "*")) {
@@ -483,7 +500,7 @@ RC ExpressionBinder::bind_sub_query_expression(
   }
 
   Stmt *stmt = nullptr;
-  RC    rc   = SelectStmt::create(context_.db(), *sub_query->sql_node(), stmt);
+  RC    rc   = SelectStmt::create(context_.db(), *sub_query->sql_node(), stmt, &context_);
   if (OB_FAIL(rc)) {
     return rc;
   }
@@ -494,9 +511,11 @@ RC ExpressionBinder::bind_sub_query_expression(
     return RC::INVALID_ARGUMENT;
   }
 
-  AttrType val_type = select_stmt->query_expressions()[0]->value_type();
-  int      val_len  = select_stmt->query_expressions()[0]->value_length();
+  AttrType val_type   = select_stmt->query_expressions()[0]->value_type();
+  int      val_len    = select_stmt->query_expressions()[0]->value_length();
+  bool     correlated = select_stmt->correlated();
   sub_query->set_select_stmt(std::move(select_stmt), val_type, val_len);
+  sub_query->set_correlated(correlated);
 
   bound_expressions.emplace_back(std::move(expr));
   return RC::SUCCESS;

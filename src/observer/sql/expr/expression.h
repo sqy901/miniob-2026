@@ -547,7 +547,7 @@ public:
   int      value_length() const override { return value_length_; }
 
   RC get_value(const Tuple &tuple, Value &value) const override;
-  RC evaluate(vector<Value> &results) const;
+  RC evaluate(vector<Value> &results, const Tuple *outer_tuple = nullptr) const;
 
   SelectSqlNode *sql_node() const { return sql_node_.get(); }
 

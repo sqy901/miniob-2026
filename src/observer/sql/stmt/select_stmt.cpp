@@ -32,14 +32,14 @@ SelectStmt::~SelectStmt()
   }
 }
 
-RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
+RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt, const BinderContext *outer_context)
 {
   if (nullptr == db) {
     LOG_WARN("invalid argument. db is null");
     return RC::INVALID_ARGUMENT;
   }
 
-  BinderContext binder_context(db);
+  BinderContext binder_context(db, outer_context);
 
   vector<Table *> tables;
   vector<unique_ptr<FilterStmt>> join_filters;
@@ -66,7 +66,7 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
     FilterStmt *filter = nullptr;
     if (!relation.on.empty()) {
       RC rc = FilterStmt::create(db, nullptr, &join_scope, relation.on.data(),
-          static_cast<int>(relation.on.size()), filter);
+          static_cast<int>(relation.on.size()), filter, outer_context);
       if (OB_FAIL(rc)) {
         return rc;
       }
@@ -146,7 +146,8 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
       &table_map,
       select_sql.conditions.data(),
       static_cast<int>(select_sql.conditions.size()),
-      filter_stmt);
+      filter_stmt,
+      outer_context);
   if (rc != RC::SUCCESS) {
     LOG_WARN("cannot construct filter stmt");
     return rc;
@@ -155,12 +156,21 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
   // everything alright
   SelectStmt *select_stmt = new SelectStmt();
 
+  bool correlated = binder_context.has_outer_reference() || (filter_stmt != nullptr && filter_stmt->has_outer_ref());
+  for (const unique_ptr<FilterStmt> &jf : join_filters) {
+    if (jf != nullptr && jf->has_outer_ref()) {
+      correlated = true;
+      break;
+    }
+  }
+
   select_stmt->tables_.swap(tables);
   select_stmt->join_filters_ = std::move(join_filters);
   select_stmt->query_expressions_.swap(bound_expressions);
   select_stmt->filter_stmt_ = filter_stmt;
   select_stmt->group_by_.swap(group_by_expressions);
   select_stmt->order_by_ = std::move(order_by);
-  stmt                      = select_stmt;
+  select_stmt->correlated_ = correlated;
+  stmt = select_stmt;
   return RC::SUCCESS;
 }

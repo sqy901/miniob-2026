@@ -30,7 +30,8 @@ FilterStmt::~FilterStmt()
 }
 
 RC FilterStmt::create(Db *db, Table *default_table, unordered_map<string, Table *> *tables,
-    ConditionSqlNode *conditions, int condition_num, FilterStmt *&stmt)
+    ConditionSqlNode *conditions, int condition_num, FilterStmt *&stmt,
+    const BinderContext *outer_context)
 {
   RC rc = RC::SUCCESS;
   stmt  = nullptr;
@@ -39,11 +40,14 @@ RC FilterStmt::create(Db *db, Table *default_table, unordered_map<string, Table 
   for (int i = 0; i < condition_num; i++) {
     FilterUnit *filter_unit = nullptr;
 
-    rc = create_filter_unit(db, default_table, tables, conditions[i], filter_unit);
+    rc = create_filter_unit(db, default_table, tables, conditions[i], filter_unit, outer_context);
     if (rc != RC::SUCCESS) {
       delete tmp_stmt;
       LOG_WARN("failed to create filter unit. condition index=%d", i);
       return rc;
+    }
+    if (filter_unit->has_outer_ref()) {
+      tmp_stmt->has_outer_ref_ = true;
     }
     tmp_stmt->filter_units_.push_back(filter_unit);
   }
@@ -53,7 +57,7 @@ RC FilterStmt::create(Db *db, Table *default_table, unordered_map<string, Table 
 }
 
 RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<string, Table *> *tables,
-    ConditionSqlNode &condition, FilterUnit *&filter_unit)
+  ConditionSqlNode &condition, FilterUnit *&filter_unit, const BinderContext *outer_context)
 {
   RC rc = RC::SUCCESS;
 
@@ -72,7 +76,7 @@ RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<st
     return RC::INVALID_ARGUMENT;
   }
 
-  BinderContext binder_context(db);
+  BinderContext binder_context(db, outer_context);
   if (tables != nullptr && !tables->empty()) {
     for (const auto &pair : *tables) {
       binder_context.add_table(pair.second);
@@ -123,6 +127,7 @@ RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<st
   unit->set_comp(comp);
   unit->set_left(std::move(bound_left[0]));
   unit->set_right(std::move(bound_right[0]));
+  unit->set_has_outer_ref(binder_context.has_outer_reference());
   filter_unit = unit.release();
   return RC::SUCCESS;
 }
