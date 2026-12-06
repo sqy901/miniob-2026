@@ -23,6 +23,7 @@ See the Mulan PSL v2 for more details. */
 #include "common/global_context.h"
 #include "storage/common/meta_util.h"
 #include "storage/table/table.h"
+#include "storage/index/index.h"
 #include "storage/table/table_meta.h"
 #include "storage/trx/trx.h"
 #include "storage/clog/disk_log_handler.h"
@@ -328,6 +329,20 @@ RC Db::recover()
   if (OB_FAIL(rc)) {
     LOG_WARN("failed to replay log. rc=%s", strrc(rc));
     return rc;
+  }
+
+  // Tables are opened before replay. Root creation/splits during replay update
+  // index pages through temporary handlers, so refresh the live cached headers
+  // before undoing unfinished transactions (which also removes index entries).
+  for (const auto &entry : opened_tables_) {
+    Table *table = entry.second;
+    for (int i = 0; i < table->table_meta().index_num(); i++) {
+      Index *index = table->find_index(table->table_meta().index(i)->name());
+      rc = index->refresh_after_replay();
+      if (OB_FAIL(rc)) {
+        return rc;
+      }
+    }
   }
 
   rc = log_handler_->start();

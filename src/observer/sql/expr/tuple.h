@@ -199,6 +199,9 @@ public:
       cell.set_null();
       return RC::SUCCESS;
     }
+    if (field_meta->type() == AttrType::TEXTS) {
+      return table_->read_text(record_->data(), *field_meta, cell);
+    }
     cell.reset();
     cell.set_type(field_meta->type());
     cell.set_data(this->record_->data() + field_meta->offset(), field_meta->len());

@@ -977,6 +977,21 @@ RC BplusTreeHandler::open(LogHandler &log_handler, DiskBufferPool &buffer_pool)
   return RC::SUCCESS;
 }
 
+RC BplusTreeHandler::refresh_after_replay()
+{
+  // Recovery uses temporary tree handlers. Reload the persisted root in the
+  // live handler before transaction undo or queries access the recovered tree.
+  Frame *frame = nullptr;
+  RC rc = disk_buffer_pool_->get_this_page(FIRST_INDEX_PAGE, &frame);
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+  memcpy(&file_header_, frame->data(), sizeof(file_header_));
+  header_dirty_ = false;
+  disk_buffer_pool_->unpin_page(frame);
+  return RC::SUCCESS;
+}
+
 RC BplusTreeHandler::close()
 {
   if (disk_buffer_pool_ != nullptr) {

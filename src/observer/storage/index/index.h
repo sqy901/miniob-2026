@@ -88,6 +88,9 @@ public:
    */
   virtual RC sync() = 0;
 
+  // Physical WAL replay can change metadata cached by an already open index.
+  virtual RC refresh_after_replay() { return RC::SUCCESS; }
+
 protected:
   RC init(const IndexMeta &index_meta, const FieldMeta &field_meta);
 

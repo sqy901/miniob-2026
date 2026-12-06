@@ -38,6 +38,7 @@ size_t HashGroupByPhysicalOperator::KeyHash::operator()(const GroupKey &key) con
         component = std::isnan(number) ? 0 : std::hash<float>{}(number == 0 ? 0.0f : number);
       } break;
       case AttrType::CHARS:
+      case AttrType::TEXTS:
         component = std::hash<std::string_view>{}(std::string_view(value.data(), value.length()));
         break;
       default:

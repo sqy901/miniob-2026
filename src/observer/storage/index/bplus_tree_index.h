@@ -42,6 +42,7 @@ public:
       int right_len, bool right_inclusive) override;
 
   RC sync() override;
+  RC refresh_after_replay() override { return index_handler_.refresh_after_replay(); }
 
 private:
   RC load_fields(Table *table, const IndexMeta &meta);

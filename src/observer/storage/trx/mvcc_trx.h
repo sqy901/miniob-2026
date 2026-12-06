@@ -41,6 +41,7 @@ public:
 
 public:
   int32_t next_trx_id();
+  void advance_trx_id(int32_t trx_id);
 
 public:
   int32_t max_trx_id() const;

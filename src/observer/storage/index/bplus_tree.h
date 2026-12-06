@@ -569,6 +569,7 @@ public:
   RC get_entry(const char *user_key, int key_len, list<RID> &rids);
 
   RC sync();
+  RC refresh_after_replay();
 
   /**
    * Check whether current B+ tree is invalid or not.

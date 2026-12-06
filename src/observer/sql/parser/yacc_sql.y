@@ -93,6 +93,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         INT_T
         STRING_T
         DATE_T
+        TEXT_T
         FLOAT_T
         VECTOR_T
         NULL_T
@@ -388,7 +389,8 @@ attr_def:
       $$ = new AttrInfoSqlNode;
       $$->type = (AttrType)$2;
       $$->name = $1;
-      $$->length = $$->type == AttrType::DATES ? sizeof(int32_t) : $4;
+      $$->length = $$->type == AttrType::TEXTS ? MAX_TEXT_LENGTH :
+          ($$->type == AttrType::DATES ? sizeof(int32_t) : $4);
       $$->nullable = $6;
     }
     | ID type nullability
@@ -396,7 +398,7 @@ attr_def:
       $$ = new AttrInfoSqlNode;
       $$->type = (AttrType)$2;
       $$->name = $1;
-      $$->length = 4;
+      $$->length = $$->type == AttrType::TEXTS ? MAX_TEXT_LENGTH : 4;
       $$->nullable = $3;
     }
     ;
@@ -414,6 +416,7 @@ type:
     | STRING_T { $$ = static_cast<int>(AttrType::CHARS); }
     | FLOAT_T  { $$ = static_cast<int>(AttrType::FLOATS); }
     | DATE_T   { $$ = static_cast<int>(AttrType::DATES); }
+    | TEXT_T   { $$ = static_cast<int>(AttrType::TEXTS); }
     | VECTOR_T { $$ = static_cast<int>(AttrType::VECTORS); }
     ;
 primary_key:

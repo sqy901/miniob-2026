@@ -121,9 +121,11 @@ public:
   LobFileHandler *lob_handler() const { return lob_handler_; }
 
   RC sync();
+  RC read_text(const char *record, const FieldMeta &field, Value &value) const;
 
 private:
   RC set_value_to_record(char *record_data, const Value &value, const FieldMeta *field);
+  RC init_lob_handler(const char *base_dir, bool create);
 
 private:
   // RC init_record_handler(const char *base_dir);

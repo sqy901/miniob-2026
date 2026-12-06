@@ -106,6 +106,11 @@ RC Table::create(Db *db, int32_t table_id, const char *path, const char *name, c
     return rc;
   }
 
+  rc = init_lob_handler(base_dir, true);
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+
   if (table_meta_.storage_engine() == StorageEngine::HEAP) {
     engine_ = make_unique<HeapTableEngine>(&table_meta_, db_, this);
   } else if (table_meta_.storage_engine() == StorageEngine::LSM) {
@@ -153,6 +158,11 @@ RC Table::open(Db *db, const char *meta_file, const char *base_dir)
   // }
   RC rc = RC::SUCCESS;
 
+  rc = init_lob_handler(base_dir, false);
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+
   if (table_meta_.storage_engine() == StorageEngine::HEAP) {
     engine_ = make_unique<HeapTableEngine>(&table_meta_, db_, this);
   }  else if (table_meta_.storage_engine() == StorageEngine::LSM) {
@@ -170,6 +180,45 @@ RC Table::open(Db *db, const char *meta_file, const char *base_dir)
   }
 
   return rc;
+}
+
+RC Table::init_lob_handler(const char *base_dir, bool create)
+{
+  bool has_text = false;
+  for (int i = table_meta_.sys_field_num(); i < table_meta_.field_num(); i++) {
+    has_text |= table_meta_.field(i)->type() == AttrType::TEXTS;
+  }
+  if (!has_text) {
+    return RC::SUCCESS;
+  }
+  const string path = table_lob_file(base_dir, name());
+  auto handler = make_unique<LobFileHandler>();
+  RC rc = create ? handler->create_file(path.c_str()) : handler->open_file(path.c_str());
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+  lob_handler_ = handler.release();
+  return RC::SUCCESS;
+}
+
+RC Table::read_text(const char *record, const FieldMeta &field, Value &value) const
+{
+  if (lob_handler_ == nullptr || field.type() != AttrType::TEXTS || field.len() != sizeof(TextReference)) {
+    return RC::INTERNAL;
+  }
+  TextReference reference;
+  memcpy(&reference, record + field.offset(), sizeof(reference));
+  if (reference.offset < 0 || reference.length < 0 || reference.length > MAX_TEXT_LENGTH) {
+    return RC::INTERNAL;
+  }
+  string data(reference.length, '\0');
+  RC rc = lob_handler_->get_data(reference.offset, reference.length, data.data());
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+  value.set_string(data.c_str(), static_cast<int>(data.size()));
+  value.set_type(AttrType::TEXTS);
+  return RC::SUCCESS;
 }
 
 RC Table::insert_record(Record &record, const RID *ignore_rid)
@@ -278,6 +327,20 @@ RC Table::set_value_to_record(char *record_data, const Value &value, const Field
     return RC::SUCCESS;
   }
   table_meta_.set_field_null(record_data, *field, false);
+  if (field->type() == AttrType::TEXTS) {
+    if (lob_handler_ == nullptr || !is_string_type(value.attr_type())) {
+      return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+    }
+    TextReference reference;
+    reference.length = min(value.length(), MAX_TEXT_LENGTH);
+    RC rc = lob_handler_->insert_data(reference.offset, reference.length, value.data());
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+    // Never overwrite an old body: readers and rollback may still need it.
+    memcpy(record_data + field->offset(), &reference, sizeof(reference));
+    return RC::SUCCESS;
+  }
   // DATE integration: a non-NULL date follows the team's typed Value payload
   // and its FieldMeta length. The bitmap stores no type-specific encoding.
   size_t       copy_len = field->len();
@@ -322,5 +385,11 @@ Index *Table::find_index_by_field(const char *field_name) const
 
 RC Table::sync()
 {
+  if (lob_handler_ != nullptr) {
+    RC rc = lob_handler_->sync();
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+  }
   return engine_->sync();
 }
