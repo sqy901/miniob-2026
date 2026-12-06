@@ -18,6 +18,7 @@ See the Mulan PSL v2 for more details. */
 #include "sql/optimizer/expression_rewriter.h"
 #include "sql/optimizer/predicate_pushdown_rewriter.h"
 #include "sql/optimizer/predicate_rewrite.h"
+#include "sql/optimizer/optimizer_utils.h"
 
 Rewriter::Rewriter()
 {
@@ -48,7 +49,20 @@ RC Rewriter::rewrite(unique_ptr<LogicalOperator> &oper, bool &change_made)
   if (rc != RC::SUCCESS) {
     return rc;
   }
-
+  rc = OptimizerUtils::iterate_sub_queries(*oper, [&](SubQueryExpr &sub_query) -> RC {
+    if (sub_query.logical_operator() == nullptr) {
+      return RC::SUCCESS;
+    }
+    bool sub_change = false;
+    RC sub_rc = this->rewrite(sub_query.logical_operator(), sub_change);
+    if (sub_change) {
+      change_made = true;
+    }
+    return sub_rc;
+  }, false);
+  if (rc != RC::SUCCESS) {
+    return rc;
+  }
   vector<unique_ptr<LogicalOperator>> &child_opers = oper->children();
   for (auto &child_oper : child_opers) {
     bool sub_change_made = false;

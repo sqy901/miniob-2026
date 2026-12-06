@@ -16,6 +16,7 @@ See the Mulan PSL v2 for more details. */
 
 #include "net/communicator.h"
 #include "common/lang/vector.h"
+#include "common/lang/string.h"
 
 class SqlResult;
 
@@ -37,8 +38,8 @@ private:
   RC write_state(SessionEvent *event, bool &need_disconnect);
   RC write_debug(SessionEvent *event, bool &need_disconnect);
   RC write_result_internal(SessionEvent *event, bool &need_disconnect);
-  RC write_tuple_result(SqlResult *sql_result);
-  RC write_chunk_result(SqlResult *sql_result);
+  RC write_tuple_result(SqlResult *sql_result, string &out);
+  RC write_chunk_result(SqlResult *sql_result, string &out);
 
 protected:
   vector<char> send_message_delimiter_;  ///< 发送消息分隔符

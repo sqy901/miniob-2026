@@ -14,12 +14,17 @@ See the Mulan PSL v2 for more details. */
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include "sql/expr/expression.h"
+
+class Db;
 
 class BinderContext
 {
 public:
-  BinderContext()          = default;
+  BinderContext(Db *db = nullptr, const BinderContext *parent = nullptr)
+      : db_(db), parent_(parent), depth_(parent != nullptr ? parent->depth() + 1 : 0) {};
   virtual ~BinderContext() = default;
 
   void add_table(Table *table) { query_tables_.push_back(table); }
@@ -27,9 +32,28 @@ public:
   Table *find_table(const char *table_name) const;
 
   const vector<Table *> &query_tables() const { return query_tables_; }
+  Db                    *db() const { return db_; }
+  const BinderContext   *parent() const { return parent_; }
+  size_t                 depth() const { return depth_; }
+
+  void record_referenced_depth(size_t depth) const
+  {
+    if (depth < min_referenced_depth_) {
+      min_referenced_depth_ = depth;
+    }
+    if (depth < depth_ && parent_ != nullptr) {
+      parent_->record_referenced_depth(depth);
+    }
+  }
+
+  bool has_outer_reference() const { return min_referenced_depth_ < depth_; }
 
 private:
-  vector<Table *> query_tables_;
+  Db                  *db_ = nullptr;
+  vector<Table *>      query_tables_;
+  const BinderContext *parent_               = nullptr;
+  size_t               depth_                = 0;
+  mutable size_t       min_referenced_depth_ = SIZE_MAX;
 };
 
 /**
@@ -62,4 +86,6 @@ private:
 
 private:
   BinderContext &context_;
+  RC bind_sub_query_expression(
+      unique_ptr<Expression> &sub_query_expr, vector<unique_ptr<Expression>> &bound_expressions);
 };

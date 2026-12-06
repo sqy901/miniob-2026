@@ -15,12 +15,56 @@ See the Mulan PSL v2 for more details. */
 #include "sql/expr/expression.h"
 #include "sql/expr/tuple.h"
 #include "sql/expr/arithmetic_operator.hpp"
+#include "sql/parser/parse_defs.h"
+#include "sql/stmt/select_stmt.h"
+#include "sql/operator/logical_operator.h"
+#include "sql/operator/physical_operator.h"
+#include "session/session.h"
 
 using namespace std;
 
+namespace {
+
+thread_local vector<const Tuple *> g_outer_tuples;
+
+class OuterTupleScope
+{
+public:
+  explicit OuterTupleScope(const Tuple *tuple) : active_(tuple != nullptr)
+  {
+    if (active_) {
+      g_outer_tuples.push_back(tuple);
+    }
+  }
+  ~OuterTupleScope()
+  {
+    if (active_) {
+      g_outer_tuples.pop_back();
+    }
+  }
+
+  OuterTupleScope(const OuterTupleScope &)            = delete;
+  OuterTupleScope &operator=(const OuterTupleScope &) = delete;
+
+private:
+  bool active_ = false;
+};
+
+}  // namespace
+
 RC FieldExpr::get_value(const Tuple &tuple, Value &value) const
 {
-  return tuple.find_cell(TupleCellSpec(table_name(), field_name()), value);
+  TupleCellSpec spec(table_name(), field_name());
+  RC            rc = tuple.find_cell(spec, value);
+  if (rc != RC::NOTFOUND) {
+    return rc;
+  }
+  for (auto it = g_outer_tuples.rbegin(); it != g_outer_tuples.rend(); ++it) {
+    if (*it != nullptr && (*it)->find_cell(spec, value) == RC::SUCCESS) {
+      return RC::SUCCESS;
+    }
+  }
+  return rc;
 }
 
 bool FieldExpr::equal(const Expression &other) const
@@ -203,8 +247,102 @@ RC ComparisonExpr::try_get_value(Value &cell) const
   return RC::INVALID_ARGUMENT;
 }
 
+namespace {
+
+RC compare_in_element(const Value &left, const Value &right, bool &matched)
+{
+  matched = false;
+  if (left.attr_type() == right.attr_type() ||
+      (left.attr_type() == AttrType::INTS && right.attr_type() == AttrType::FLOATS) ||
+      (left.attr_type() == AttrType::FLOATS && right.attr_type() == AttrType::INTS)) {
+    matched = (left.compare(right) == 0);
+    return RC::SUCCESS;
+  }
+
+  DataType *right_dt = DataType::type_instance(right.attr_type());
+  DataType *left_dt  = DataType::type_instance(left.attr_type());
+  int       l2r_cost = right_dt != nullptr ? right_dt->cast_cost(left.attr_type()) : INT32_MAX;
+  int       r2l_cost = left_dt != nullptr ? left_dt->cast_cost(right.attr_type()) : INT32_MAX;
+
+  Value cast_val;
+  if (l2r_cost <= r2l_cost && l2r_cost != INT32_MAX) {
+    RC rc = Value::cast_to(left, right.attr_type(), cast_val);
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+    matched = (cast_val.compare(right) == 0);
+    return RC::SUCCESS;
+  }
+  if (r2l_cost < l2r_cost && r2l_cost != INT32_MAX) {
+    RC rc = Value::cast_to(right, left.attr_type(), cast_val);
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+    matched = (left.compare(cast_val) == 0);
+    return RC::SUCCESS;
+  }
+
+  LOG_WARN("unsupported IN comparison between types %d and %d",
+      static_cast<int>(left.attr_type()), static_cast<int>(right.attr_type()));
+  return RC::INVALID_ARGUMENT;
+}
+
+}  // namespace
+
 RC ComparisonExpr::get_value(const Tuple &tuple, Value &value) const
 {
+  if (comp_ == IN_OP || comp_ == NOT_IN_OP) {
+    if (right_->type() != ExprType::SUB_QUERY) {
+      LOG_WARN("right operand of IN/NOT IN must be a subquery");
+      return RC::INVALID_ARGUMENT;
+    }
+
+    Value left_value;
+    RC    rc = left_->get_value(tuple, left_value);
+    if (OB_FAIL(rc)) {
+      LOG_WARN("failed to get value of left expression. rc=%s", strrc(rc));
+      return rc;
+    }
+
+    auto         *sub_query = static_cast<SubQueryExpr *>(right_.get());
+    vector<Value> right_values;
+    rc = sub_query->evaluate(right_values, &tuple);
+    if (OB_FAIL(rc)) {
+      LOG_WARN("failed to evaluate subquery for IN/NOT IN. rc=%s", strrc(rc));
+      return rc;
+    }
+
+    if (right_values.empty()) {
+      value.set_boolean(comp_ == NOT_IN_OP);
+      return RC::SUCCESS;
+    }
+    if (left_value.is_null()) {
+      value.set_boolean(false);
+      return RC::SUCCESS;
+    }
+
+    bool found    = false;
+    bool has_null = false;
+    for (const Value &elem : right_values) {
+      if (elem.is_null()) {
+        has_null = true;
+        continue;
+      }
+      bool matched = false;
+      rc           = compare_in_element(left_value, elem, matched);
+      if (OB_FAIL(rc)) {
+        return rc;
+      }
+      if (matched) {
+        found = true;
+        break;
+      }
+    }
+
+    value.set_boolean(comp_ == IN_OP ? found : (!found && !has_null));
+    return RC::SUCCESS;
+  }
+
   Value left_value;
   Value right_value;
 
@@ -640,4 +778,97 @@ RC AggregateExpr::type_from_string(const char *type_str, AggregateExpr::Type &ty
     rc = RC::INVALID_ARGUMENT;
   }
   return rc;
+}
+
+SubQueryExpr::SubQueryExpr(unique_ptr<SelectSqlNode> sql_node) : sql_node_(std::move(sql_node)) {}
+
+SubQueryExpr::~SubQueryExpr() = default;
+
+unique_ptr<Expression> SubQueryExpr::copy() const
+{
+  LOG_WARN("SubQueryExpr::copy is not implemented");
+  return nullptr;
+}
+
+void SubQueryExpr::set_select_stmt(unique_ptr<SelectStmt> select_stmt, AttrType value_type, int value_length)
+{
+  select_stmt_  = std::move(select_stmt);
+  value_type_   = value_type;
+  value_length_ = value_length;
+}
+
+RC SubQueryExpr::evaluate(vector<Value> &results, const Tuple *outer_tuple) const
+{
+  results.clear();
+  if (physical_oper_ == nullptr) {
+    return RC::INVALID_ARGUMENT;
+  }
+  if (!correlated_ && evaluated_) {
+    results = cached_results_;
+    return RC::SUCCESS;
+  }
+
+  OuterTupleScope outer_scope(correlated_ ? outer_tuple : nullptr);
+
+  Session *session = Session::current_session();
+  Trx     *trx     = session != nullptr ? session->current_trx() : nullptr;
+
+  RC rc = physical_oper_->open(trx);
+  if (OB_FAIL(rc)) {
+    physical_oper_->close();
+    LOG_WARN("failed to open subquery physical operator. rc=%s", strrc(rc));
+    return rc;
+  }
+
+  vector<Value> rows;
+  while (RC::SUCCESS == (rc = physical_oper_->next())) {
+    Tuple *sub_tuple = physical_oper_->current_tuple();
+    if (sub_tuple == nullptr || sub_tuple->cell_num() != 1) {
+      physical_oper_->close();
+      return RC::INVALID_ARGUMENT;
+    }
+    Value cell;
+    rc = sub_tuple->cell_at(0, cell);
+    if (OB_FAIL(rc)) {
+      physical_oper_->close();
+      return rc;
+    }
+    rows.push_back(cell);
+  }
+
+  RC close_rc = physical_oper_->close();
+  if (rc != RC::RECORD_EOF) {
+    LOG_WARN("failed to read subquery result. rc=%s", strrc(rc));
+    return rc;
+  }
+  if (OB_FAIL(close_rc)) {
+    LOG_WARN("failed to close subquery physical operator. rc=%s", strrc(close_rc));
+    return close_rc;
+  }
+
+  if (!correlated_) {
+    cached_results_ = rows;
+    evaluated_      = true;
+  }
+  results = std::move(rows);
+  return RC::SUCCESS;
+}
+
+RC SubQueryExpr::get_value(const Tuple &tuple, Value &value) const
+{
+  vector<Value> results;
+  RC            rc = evaluate(results, &tuple);
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+  if (results.size() > 1) {
+    LOG_WARN("scalar subquery returned more than 1 row: %zu", results.size());
+    return RC::INVALID_ARGUMENT;
+  }
+  if (results.empty()) {
+    value.set_null();
+    return RC::SUCCESS;
+  }
+  value = results[0];
+  return RC::SUCCESS;
 }

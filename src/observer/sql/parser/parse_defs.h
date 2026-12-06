@@ -53,6 +53,8 @@ enum CompOp
   GREAT_THAN,   ///< ">"
   IS_NULL,
   IS_NOT_NULL,
+  IN_OP,
+  NOT_IN_OP,
   NO_OP
 };
 

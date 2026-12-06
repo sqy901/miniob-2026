@@ -23,6 +23,7 @@ See the Mulan PSL v2 for more details. */
 class Db;
 class Table;
 class FieldMeta;
+class BinderContext;
 
 struct FilterObj
 {
@@ -58,10 +59,14 @@ public:
   unique_ptr<Expression> &left() { return left_; }
   unique_ptr<Expression> &right() { return right_; }
 
+  void set_has_outer_ref(bool has_outer_ref) { has_outer_ref_ = has_outer_ref; }
+  bool has_outer_ref() const { return has_outer_ref_; }
+
 private:
   CompOp                 comp_ = NO_OP;
   unique_ptr<Expression> left_;
   unique_ptr<Expression> right_;
+  bool                   has_outer_ref_ = false;
 };
 
 /**
@@ -76,14 +81,18 @@ public:
 
 public:
   vector<FilterUnit *> &filter_units() { return filter_units_; }
+  bool                  has_outer_ref() const { return has_outer_ref_; }
 
 public:
   static RC create(Db *db, Table *default_table, unordered_map<string, Table *> *tables,
-      ConditionSqlNode *conditions, int condition_num, FilterStmt *&stmt);
+      ConditionSqlNode *conditions, int condition_num, FilterStmt *&stmt,
+      const BinderContext *outer_context = nullptr);
 
   static RC create_filter_unit(Db *db, Table *default_table, unordered_map<string, Table *> *tables,
-      ConditionSqlNode &condition, FilterUnit *&filter_unit);
+      ConditionSqlNode &condition, FilterUnit *&filter_unit,
+      const BinderContext *outer_context = nullptr);
 
 private:
-  vector<FilterUnit *> filter_units_;  // 默认当前都是AND关系
+  vector<FilterUnit *> filter_units_;
+  bool                 has_outer_ref_ = false;
 };

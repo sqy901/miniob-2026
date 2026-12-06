@@ -39,6 +39,7 @@ See the Mulan PSL v2 for more details. */
 #include "sql/operator/update_logical_operator.h"
 
 #include "sql/expr/expression_iterator.h"
+#include "sql/optimizer/optimizer_utils.h"
 
 using namespace std;
 using namespace common;
@@ -83,6 +84,14 @@ RC LogicalPlanGenerator::create(Stmt *stmt, unique_ptr<LogicalOperator> &logical
     default: {
       rc = RC::UNIMPLEMENTED;
     }
+  }
+    if (OB_SUCC(rc) && logical_operator != nullptr) {
+    rc = OptimizerUtils::iterate_sub_queries(*logical_operator, [&](SubQueryExpr &sub_query) -> RC {
+      if (sub_query.select_stmt() != nullptr && sub_query.logical_operator() == nullptr) {
+        return create(sub_query.select_stmt(), sub_query.logical_operator());
+      }
+      return RC::SUCCESS;
+    }, true);
   }
   return rc;
 }
@@ -214,7 +223,9 @@ RC LogicalPlanGenerator::create_comparisons(FilterStmt &filter, vector<unique_pt
 
     // NULL comparisons have a defined predicate result without changing the
     // SQL types of either operand, including future DATE columns.
-    if (left->value_type() != right->value_type() &&
+    if (filter_unit->comp() != IN_OP &&
+        filter_unit->comp() != NOT_IN_OP &&
+        left->value_type() != right->value_type() &&
         left->value_type() != AttrType::NULLS && right->value_type() != AttrType::NULLS) {
       auto left_to_right_cost = implicit_cast_cost(left->value_type(), right->value_type());
       auto right_to_left_cost = implicit_cast_cost(right->value_type(), left->value_type());

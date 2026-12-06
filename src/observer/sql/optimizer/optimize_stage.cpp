@@ -36,7 +36,17 @@ bool supports_cascade(LogicalOperator &oper)
 {
   if (oper.type() == LogicalOperatorType::UPDATE || oper.type() == LogicalOperatorType::GROUP_BY ||
       oper.type() == LogicalOperatorType::ORDER_BY || oper.type() == LogicalOperatorType::JOIN) {
-    // These operators have no implementation rule in the Cascade planner.
+    return false;
+  }
+  bool has_sub_query = false;
+  RC   rc            = OptimizerUtils::iterate_sub_queries(
+      oper,
+      [&has_sub_query](SubQueryExpr &) -> RC {
+        has_sub_query = true;
+        return RC::SUCCESS;
+      },
+      false);
+  if (OB_FAIL(rc) || has_sub_query) {
     return false;
   }
   for (const auto &child : oper.children()) {
