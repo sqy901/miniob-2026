@@ -19,6 +19,7 @@ See the Mulan PSL v2 for more details. */
 #include "common/lang/memory.h"
 
 class Expression;
+class SubQueryExpr;
 
 class ExpressionIterator
 {

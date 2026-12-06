@@ -12,10 +12,16 @@ See the Mulan PSL v2 for more details. */
 
 #include "common/lang/string.h"
 #include "common/lang/memory.h"
+#include "common/lang/functional.h"
 #include "sql/operator/physical_operator.h"
+
+class LogicalOperator;
+class SubQueryExpr;
 
 class OptimizerUtils
 {
 public:
   static string dump_physical_plan(const unique_ptr<PhysicalOperator> &root);
+  static RC     iterate_sub_queries(
+    LogicalOperator &oper, const function<RC(SubQueryExpr &)> &callback, bool recursive = false);
 };

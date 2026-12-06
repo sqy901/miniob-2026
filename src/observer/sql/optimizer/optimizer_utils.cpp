@@ -9,6 +9,11 @@ MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 See the Mulan PSL v2 for more details. */
 
 #include "sql/optimizer/optimizer_utils.h"
+#include "sql/expr/expression_iterator.h"
+#include "sql/operator/join_logical_operator.h"
+#include "sql/operator/logical_operator.h"
+#include "sql/operator/order_by_logical_operator.h"
+#include "sql/operator/table_get_logical_operator.h"
 
 string OptimizerUtils::dump_physical_plan(const unique_ptr<PhysicalOperator>& children)
 {
@@ -61,4 +66,55 @@ string OptimizerUtils::dump_physical_plan(const unique_ptr<PhysicalOperator>& ch
   to_string(ss, children.get(), level, true /*last_child*/, ends);
 
   return ss.str();
+}
+
+RC OptimizerUtils::iterate_sub_queries(
+    LogicalOperator &oper, const function<RC(SubQueryExpr &)> &callback, bool recursive)
+{
+  auto scan_expr = [&](Expression *expr) -> RC {
+    if (expr == nullptr) {
+      return RC::SUCCESS;
+    }
+    return ExpressionIterator::iterate_sub_queries(*expr, callback);
+  };
+  for (unique_ptr<Expression> &expr : oper.expressions()) {
+    RC rc = scan_expr(expr.get());
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
+  }
+  if (oper.type() == LogicalOperatorType::TABLE_GET) {
+    for (unique_ptr<Expression> &expr : static_cast<TableGetLogicalOperator &>(oper).predicates()) {
+      RC rc = scan_expr(expr.get());
+      if (OB_FAIL(rc)) {
+        return rc;
+      }
+    }
+  } else if (oper.type() == LogicalOperatorType::JOIN) {
+    for (unique_ptr<Expression> &expr : static_cast<JoinLogicalOperator &>(oper).get_join_predicates()) {
+      RC rc = scan_expr(expr.get());
+      if (OB_FAIL(rc)) {
+        return rc;
+      }
+    }
+  } else if (oper.type() == LogicalOperatorType::ORDER_BY) {
+    for (OrderByItem &item : static_cast<OrderByLogicalOperator &>(oper).items()) {
+      RC rc = scan_expr(item.expression.get());
+      if (OB_FAIL(rc)) {
+        return rc;
+      }
+    }
+  }
+
+  if (recursive) {
+    for (unique_ptr<LogicalOperator> &child : oper.children()) {
+      if (child != nullptr) {
+        RC rc = iterate_sub_queries(*child, callback, true);
+        if (OB_FAIL(rc)) {
+          return rc;
+        }
+      }
+    }
+  }
+  return RC::SUCCESS;
 }

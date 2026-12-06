@@ -547,11 +547,15 @@ public:
   int      value_length() const override { return value_length_; }
 
   RC get_value(const Tuple &tuple, Value &value) const override;
+  RC evaluate(vector<Value> &results) const;
 
   SelectSqlNode *sql_node() const { return sql_node_.get(); }
 
   void        set_select_stmt(unique_ptr<SelectStmt> select_stmt, AttrType value_type, int value_length);
   SelectStmt *select_stmt() const { return select_stmt_.get(); }
+
+  void set_correlated(bool correlated) { correlated_ = correlated; }
+  bool correlated() const { return correlated_; }
 
   unique_ptr<LogicalOperator>  &logical_operator() { return logical_oper_; }
   unique_ptr<PhysicalOperator> &physical_operator() { return physical_oper_; }
@@ -563,4 +567,7 @@ private:
   unique_ptr<PhysicalOperator> physical_oper_;
   AttrType                     value_type_   = AttrType::UNDEFINED;
   int                          value_length_ = -1;
+  mutable bool                 evaluated_    = false;
+  mutable vector<Value>        cached_results_;
+  bool                         correlated_   = false;
 };

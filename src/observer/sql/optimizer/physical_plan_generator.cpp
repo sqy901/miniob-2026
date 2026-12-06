@@ -47,13 +47,22 @@ See the Mulan PSL v2 for more details. */
 #include "sql/optimizer/physical_plan_generator.h"
 #include "sql/operator/update_logical_operator.h"
 #include "sql/operator/update_physical_operator.h"
+#include "sql/optimizer/optimizer_utils.h"
 
 using namespace std;
 
 RC PhysicalPlanGenerator::create(LogicalOperator &logical_operator, unique_ptr<PhysicalOperator> &oper, Session* session)
 {
   RC rc = RC::SUCCESS;
-
+  rc = OptimizerUtils::iterate_sub_queries(logical_operator, [&](SubQueryExpr &sub_query) -> RC {
+    if (sub_query.logical_operator() != nullptr && sub_query.physical_operator() == nullptr) {
+      return create(*sub_query.logical_operator(), sub_query.physical_operator(), session);
+    }
+    return RC::SUCCESS;
+  }, false);
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
   switch (logical_operator.type()) {
     case LogicalOperatorType::CALC: {
       return create_plan(static_cast<CalcLogicalOperator &>(logical_operator), oper, session);

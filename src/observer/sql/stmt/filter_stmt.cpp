@@ -114,6 +114,11 @@ RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<st
     return rc;
   }
 
+  if ((comp == IN_OP || comp == NOT_IN_OP) && bound_right[0]->type() != ExprType::SUB_QUERY) {
+    LOG_WARN("right operand of IN/NOT IN must be a subquery");
+    return RC::INVALID_ARGUMENT;
+  }
+
   auto unit = make_unique<FilterUnit>();
   unit->set_comp(comp);
   unit->set_left(std::move(bound_left[0]));
