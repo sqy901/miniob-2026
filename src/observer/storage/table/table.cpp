@@ -253,6 +253,18 @@ RC Table::make_record(int value_num, const Value *values, Record &record)
   return RC::SUCCESS;
 }
 
+RC Table::make_updated_record(const Record &old_record, const FieldMeta &field, const Value &value, Record &record)
+{
+  RC rc = record.copy_data(old_record.data(), old_record.len());
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+  record.set_rid(old_record.rid());
+  // Clear a shorter string's previous bytes without touching other NULL bits.
+  memset(record.data() + field.offset(), 0, field.len());
+  return set_value_to_record(record.data(), value, &field);
+}
+
 RC Table::set_value_to_record(char *record_data, const Value &value, const FieldMeta *field)
 {
   // UPDATE integration: call this after casting non-NULL input to field->type().

@@ -835,7 +835,9 @@ int main(int argc, char **argv)
   // 调用RUN_ALL_TESTS()运行所有测试用例
   // main函数返回RUN_ALL_TESTS()的运行结果
 
-  LoggerFactory::init_default("test.log", LOG_LEVEL_TRACE);
+  // Repeated tree validation generates gigabytes of per-frame TRACE output.
+  // Keep warnings and errors while preserving every validation assertion.
+  LoggerFactory::init_default("test.log", LOG_LEVEL_WARN);
   int rc = RUN_ALL_TESTS();
 
   return rc;

@@ -79,6 +79,76 @@ RC HeapTableEngine::visit_record(const RID &rid, function<bool(Record &)> visito
   return record_handler_->visit_record(rid, visitor);
 }
 
+RC HeapTableEngine::update_record_with_trx(const Record &old_record, const Record &new_record, Trx *)
+{
+  if (old_record.len() != table_meta_->record_size() || new_record.len() != old_record.len()) {
+    return RC::INVALID_ARGUMENT;
+  }
+  const RID &rid = old_record.rid();
+  vector<Index *> changed;
+  for (Index *index : indexes_) {
+    const FieldMeta *field = table_meta_->field(index->index_meta().field());
+    if (field == nullptr) {
+      return RC::INTERNAL;
+    }
+    const bool old_null = table_meta_->field_is_null(old_record.data(), *field);
+    const bool new_null = table_meta_->field_is_null(new_record.data(), *field);
+    if (old_null != new_null || (!old_null &&
+        memcmp(old_record.data() + field->offset(), new_record.data() + field->offset(), field->len()) != 0)) {
+      changed.push_back(index);
+    }
+  }
+
+  size_t removed = 0, inserted = 0;
+  auto restore_indexes = [&]() {
+    RC result = RC::SUCCESS;
+    while (inserted > 0) {
+      RC rc = changed[--inserted]->delete_entry(new_record.data(), &rid);
+      if (OB_FAIL(rc)) {
+        result = rc;
+      }
+    }
+    while (removed > 0) {
+      RC rc = changed[--removed]->insert_entry(old_record.data(), &rid);
+      if (OB_FAIL(rc)) {
+        result = rc;
+      }
+    }
+    return result;
+  };
+
+  RC rc = RC::SUCCESS;
+  for (; removed < changed.size(); removed++) {
+    rc = changed[removed]->delete_entry(old_record.data(), &rid);
+    if (OB_FAIL(rc)) {
+      break;
+    }
+  }
+  if (OB_SUCC(rc)) {
+    for (; inserted < changed.size(); inserted++) {
+      rc = changed[inserted]->insert_entry(new_record.data(), &rid);
+      if (OB_FAIL(rc)) {
+        break;
+      }
+    }
+  }
+  if (OB_SUCC(rc)) {
+    // visit_record writes an owned copy through the page handler and WAL.
+    rc = record_handler_->visit_record(rid, [&](Record &record) {
+      memcpy(record.data(), new_record.data(), record.len());
+      return true;
+    });
+  }
+  if (OB_FAIL(rc)) {
+    RC undo_rc = restore_indexes();
+    if (OB_FAIL(undo_rc)) {
+      LOG_PANIC("failed to restore indexes after update: %s", strrc(undo_rc));
+      return undo_rc;
+    }
+  }
+  return rc;
+}
+
 RC HeapTableEngine::get_record(const RID &rid, Record &record)
 {
   RC rc = record_handler_->get_record(rid, record);

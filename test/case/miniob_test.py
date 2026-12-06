@@ -832,7 +832,7 @@ class TestSuite:
     _logger.info("All done. %d passed, %d failed, %d timeout", success_count, failure_count, timeout_count)
     _logger.debug(eval_result.get_message())
     self.__clean_server_if_need()
-    return True
+    return failure_count == 0 and timeout_count == 0
 
   def __start_server_if_need(self, clean_data_dir: bool):
     if self.__miniob_server is not None:

@@ -23,6 +23,7 @@ enum class AttrType
   VECTORS,   ///< 向量类型
   BOOLEANS,  ///< boolean类型，当前不是由parser解析出来的，是程序内部使用的
   NULLS,     ///< SQL NULL, used independently of the column type
+  DATES,     ///< Calendar date, encoded as YYYYMMDD (4 bytes)
   MAXTYPE,   ///< 请在 UNDEFINED 与 MAXTYPE 之间增加新类型
 };
 

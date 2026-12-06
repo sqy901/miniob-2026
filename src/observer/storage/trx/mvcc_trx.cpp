@@ -134,6 +134,17 @@ RC MvccTrx::insert_record(Table *table, Record &record)
   return rc;
 }
 
+RC MvccTrx::update_record(Table *table, Record &old_record, Record &new_record)
+{
+  // Preserve the old row version for other transactions. Existing INSERT and
+  // DELETE operations provide commit, rollback and WAL recovery for the pair.
+  RC rc = insert_record(table, new_record);
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+  return delete_record(table, old_record);
+}
+
 RC MvccTrx::delete_record(Table *table, Record &record)
 {
   Field begin_field;
@@ -191,7 +202,7 @@ RC MvccTrx::visit_record(Table *table, Record &record, ReadWriteMode mode)
     }
   } else if (begin_xid < 0) {
     // begin xid 小于0说明是刚插入而且没有提交的数据
-    if (-begin_xid == trx_id_) {
+    if (-begin_xid == trx_id_ && end_xid != -trx_id_) {
       rc = RC::SUCCESS;
     } else {
       LOG_TRACE("record invisible. someone is updating this record right now. trx id=%d, begin xid=%d, end xid=%d",
@@ -345,13 +356,15 @@ RC MvccTrx::rollback()
         // 这里也可以不删除，仅仅给数据加个标识位，等垃圾回收器来收割也行
         Record record;
         record.set_rid(rid);
-        if (recovering_) {
+        {
+          // Index rollback always needs the row payload. During recovery also
+          // check whether the row still belongs to this transaction.
           // 恢复的时候，需要额外判断下当前记录是否还是当前事务拥有。是的话才能删除记录
           rc = table->get_record(rid, record);
           if (OB_SUCC(rc)) {
             Field begin_xid_field, end_xid_field;
             trx_fields(table, begin_xid_field, end_xid_field);
-            if (begin_xid_field.get_int(record) != -trx_id_) {
+            if (recovering_ && begin_xid_field.get_int(record) != -trx_id_) {
               continue;
             }
           } else if (RC::RECORD_NOT_EXIST == rc) {

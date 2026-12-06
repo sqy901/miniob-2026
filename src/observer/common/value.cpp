@@ -124,6 +124,11 @@ void Value::set_data(char *data, int length)
     case AttrType::CHARS: {
       set_string(data, length);
     } break;
+    case AttrType::DATES: {
+      // A DATE may follow an odd-length CHAR field in a packed row.
+      memcpy(&value_.int_value_, data, sizeof(value_.int_value_));
+      length_ = sizeof(value_.int_value_);
+    } break;
     case AttrType::INTS: {
       value_.int_value_ = *(int *)data;
       length_           = length;
@@ -148,6 +153,14 @@ void Value::set_int(int val)
   attr_type_        = AttrType::INTS;
   value_.int_value_ = val;
   length_           = sizeof(val);
+}
+
+void Value::set_date(int yyyymmdd)
+{
+  reset();
+  attr_type_ = AttrType::DATES;
+  value_.int_value_ = yyyymmdd;
+  length_ = sizeof(yyyymmdd);
 }
 
 void Value::set_float(float val)
@@ -204,6 +217,9 @@ void Value::set_value(const Value &value)
   switch (value.attr_type_) {
     case AttrType::NULLS: {
       set_null();
+    } break;
+    case AttrType::DATES: {
+      set_date(value.get_int());
     } break;
     case AttrType::INTS: {
       set_int(value.get_int());
@@ -297,6 +313,7 @@ int Value::get_int() const
         return 0;
       }
     }
+    case AttrType::DATES:
     case AttrType::INTS: {
       return value_.int_value_;
     }

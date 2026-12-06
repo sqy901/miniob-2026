@@ -19,6 +19,7 @@ See the Mulan PSL v2 for more details. */
 #include "session/session.h"
 #include "sql/stmt/create_index_stmt.h"
 #include "storage/table/table.h"
+#include "storage/trx/trx.h"
 
 RC CreateIndexExecutor::execute(SQLStageEvent *sql_event)
 {
@@ -32,5 +33,18 @@ RC CreateIndexExecutor::execute(SQLStageEvent *sql_event)
 
   Trx   *trx   = session->current_trx();
   Table *table = create_index_stmt->table();
-  return table->create_index(trx, create_index_stmt->field_meta(), create_index_stmt->index_name().c_str());
+  // Index population scans existing rows. An unstarted MVCC transaction has
+  // id -1 and would incorrectly consider every committed row invisible.
+  RC rc = trx->start_if_need();
+  if (OB_SUCC(rc)) {
+    rc = table->create_index(trx, create_index_stmt->field_meta(), create_index_stmt->index_name().c_str());
+  }
+  if (!session->is_trx_multi_operation_mode()) {
+    RC end_rc = OB_SUCC(rc) ? trx->commit() : trx->rollback();
+    session->destroy_trx();
+    if (OB_SUCC(rc)) {
+      rc = end_rc;
+    }
+  }
+  return rc;
 }
